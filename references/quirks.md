@@ -30,7 +30,7 @@ The full canonical body schema for `/report` is in `endpoints.md`.
 
 **Same failure mode, a recognized field: `searchTermId` is silently ignored on `/report`.** It is a real field name (the GET `/search-terms` family uses it), so it doesn't look like a typo — but on `/report` the API drops it, adds `"Ignored unrecognized field 'searchTermId'"` to `warnings[]`, and returns the **whole unfiltered workspace**. Verified 2026-08-26. A clean-looking `200` then answers a far broader question than you asked. To filter `/report` to a single search term, use `selectedQuery` with the exact query string instead.
 
-## 1b. `isoEndDate` is exclusive (off-by-one)
+## 1b. `isoEndDate` reaches one day too far (off-by-one)
 
 When you pass `isoStartDate` + `isoEndDate` for a custom range, the API treats `isoEndDate` as **exclusive** — it returns data up to and including the day *after*. Asking for `2026-04-01` → `2026-05-25` returns 56 days ending `2026-05-26`. Asking for `2026-04-01` → `2026-05-24` returns 55 days ending `2026-05-25`.
 
@@ -41,6 +41,8 @@ Two ways to handle it:
 Option 2 is more defensive — if Rankscale ever fixes the off-by-one, option 1 silently starts dropping a day. Prefer client-side slicing and always sanity-check that the first and last timestamps in the response match what the user asked for.
 
 **On `/citations` (and any window-aggregate endpoint), option 2 is unavailable.** `/citations` returns aggregates over the window with no per-day array to slice, so compensating the end date (option 1) is the *only* way to control the window. Verified 2026-08-07: requesting `2026-07-01` → `2026-07-30` returned citations whose `firstSeenAt`/`lastSeenAt` spanned `2026-07-02` … `2026-07-30`, a clean July. Use the per-URL `firstSeenAt` / `lastSeenAt` fields (quirk 13b) to confirm the window you actually got — they are the only window echo the endpoint provides.
+
+**"Exclusive" is the wrong word for it: the window runs through the end of the day *after* `isoEndDate`.** Re-verified 2026-10-20 on `/report` with `daily` and `weekly` aggregation, with and without `userTimezone: "UTC"`: a `2026-10-05` → `2026-10-11` window returned a run executed on 2026-10-12 at 21:29 UTC, and `2026-10-05` → `2026-10-10` did not. So to cover a Monday-to-Sunday week, send `isoEndDate` = the Saturday; to cover a calendar month, send the second-to-last day. The same compensation gave a clean window on `/citations` (per-URL `firstSeenAt`/`lastSeenAt` from the first to the last intended day).
 
 **The extra day only materialises if an execution actually ran on it.** A brand on an every-other-day schedule requesting `2026-06-01` → `2026-06-30` came back ending `2026-06-30` (no run on 07-01), while `2026-07-01` → `2026-07-31` came back ending `2026-08-01` (a run did happen). So the off-by-one can look absent on one window and present on the next — never conclude it's been fixed from a single clean result.
 
@@ -151,9 +153,13 @@ In the `/citations` response, `citationsByDomain[]` entries look like `{domain, 
 Three of these are load-bearing and easy to miss:
 - **`engineAppearances`** is a per-engine citation count for that single URL. Summing it across a domain's URLs gives per-engine citation totals for that domain — the only way to answer "which engines cite our site." There is no top-level per-engine citation breakdown.
 - **`firstSeenAt` / `lastSeenAt`** are the only echo of the window actually returned (see quirk 1b).
-- **`normalizedUrl`** still leaves `www.` / trailing-slash / query-string variants distinct. For page-level analysis, normalise further or a single page splits across several entries — on one brand, 141 raw URLs collapsed to 114 real pages.
+- **`normalizedUrl`** still leaves `www.` / trailing-slash / query-string variants distinct. For page-level analysis, normalise further or a single page splits across several entries — on one brand, 141 raw URLs collapsed to 114 real pages. **But keep the query parameters that identify content.** Stripping every query string merges all `youtube.com/watch?v=…` videos into one "page": on one brand that produced a fake top page with 721 citations, when the most cited single video had 29. Keep YouTube's `v` (165 distinct videos in that case).
 
 **`category: "owned"` does NOT mean owned by the tracked brand.** It marks *a company's own website* as opposed to a portal, directory, or editorial site — so every competitor's own domain carries it too. Verified 2026-08-07: ~100 distinct domains per month carried `category: "owned"`, including the tracked brand's site and all of its competitors' sites side by side. Never use it to isolate the user's own properties — match on the known domain instead. Same class of trap as `topDomainsByCompetitor` below.
+
+**`ownBrandMetrics.citations` on `/report` is not "citations of the brand's own site".** Verified 2026-10-20: across a period it equalled exactly the sum of `brands[].occurrences` where `isOwnBrand` is true, over every URL in `/citations` (66 = 66). That counts citations Rankscale links to an answer that mentions the brand — on any domain — while the brand's own domain was cited 112 times in the same period. For an owned-citation rate, match URLs on the brand's domain yourself. A brand's share of brand-linked citations is its `brands[]` total divided by the `brands[]` total of all brands (the 50-brand cap applies, quirk 13c).
+
+`/citations` does not accept `userTimezone`; it lands in `warnings[]` (observed 2026-10-20).
 
 Three more URL-object fields (observed 2026-09-22):
 - **`searchTerms[]`** entries are `{id, urlOccurrences}`, and `urlOccurrences` summed over a URL's entries equals its `occurrences` exactly (checked across 1,266 URLs). Map each term ID to its prompt and engine and you get exact per-prompt and per-engine citation counts for every page.
@@ -191,7 +197,7 @@ If a workspace member generates an API key, all reads and writes operate on the 
 
 **The key suffix is a workspace ID, not a brand ID.** Earlier revisions of this document described the format as `rk_<hash>_<brandId>`. That is wrong. The real shape is `rk_<hash>_<workspaceId>` — verified 2026-08-07 on two live keys, both 23 characters (`rk_` + 8 + `_` + 11). Two proofs: the suffix is 11 characters while Rankscale brand IDs are 20 (Firestore-style, e.g. `AbC1dEfGhIjKlMnOpQrS`), and a single key returned **7 different brands** from `GET /brands`, which a brand-scoped key could not do. Never try to parse a brand ID out of the key.
 
-An API key only reaches brands in the workspace that issued it. If `/report` (or any brand call) returns `bad_request` / `"Unauthorized access to brand"` **while `/credits` succeeds**, the key is valid but the brand lives in a different account/workspace — you have the wrong key for that brand, not a malformed request. Confirm which account owns the brand. (The Rankscale MCP connector authenticates separately and may be bound to a different account than `RANKSCALE_API_KEY`, so one surface can see a brand the other can't.)
+An API key only reaches brands in the workspace that issued it. If `/report` (or any brand call) returns `bad_request` / `"Unauthorized access to brand"` **while `/credits` succeeds**, the key is valid but the brand lives in a different account/workspace — you have the wrong key for that brand, not a malformed request. Confirm which account owns the brand. The same mismatch can also come back as `403 forbidden` with `"Brand does not belong to this workspace"` (observed 2026-10-20). A common cause: the machine's `RANKSCALE_API_KEY` environment variable holds another workspace's key. When you keep one key per workspace, load the matching key explicitly instead of trusting the environment variable. (The Rankscale MCP connector authenticates separately and may be bound to a different account than `RANKSCALE_API_KEY`, so one surface can see a brand the other can't.)
 
 ## 16. `competitorTimeSeriesData` excludes the own brand
 
@@ -411,7 +417,7 @@ Full bulk-run procedure: `references/bulk-runs.md`. Ready-made tool: `scripts/bu
 
 **Observed 2026-09-22 through the API; not yet cross-checked in the dashboard.** On a one-hour snapshot (36 single-engine terms × 20 runs = 720 executions), a `/report` filtered by `selectedTopic` gave each competitor a `detectionRate` that implies a different denominator per brand. The top brand had 164 `appearances` at `detectionRate: 30.4`, so its base was about 539, not 720. Other brands ranged from about 315 to about 567. `visibilityScore` follows the same base, so the topic-level shares run high (top brand 28.7, against 20.8 recomputed over all 720 executions) and the brands are not measured against the same total. The mechanism is unclear. One guess is that each brand's base is the executions inside its own first-seen to last-seen window, which would distort short snapshots most.
 
-**Per term, the numbers are exact.** For every brand in every term of `/search-terms-report`, `visibilityScore` equals `round1(100 × (appearances / runs) / (1 + 0.1 × (avgRank - 1)))`, with no deviation above 0.1 across all brand-term entries. `detectionRate` equals `appearances / runs × 100`.
+**Per term, the numbers are exact.** For every brand in every term of `/search-terms-report`, `visibilityScore` equals `round1(100 × (appearances / runs) / (1 + 0.1 × (avgRank - 1)))`, with no deviation above 0.1 across all brand-term entries. `detectionRate` equals `appearances / runs × 100`. **Caveat (2026-10-20):** on `/report` term-week calls the same formula was only approximate when a brand's position varied between runs — median gap 0.13, 90th percentile 1.2 points, across 6,060 entries with two or more appearances. The reported score matches an average of per-answer scores instead (quirk 36), so aggregate `visibilityScore` as an execution-weighted mean rather than through the formula.
 
 **Practical guidance:**
 - For snapshot or topic-wide comparisons, recompute from `/search-terms-report` (SKILL.md §9). Per brand, sum `appearances` and `appearances × avgRank` over the terms in scope, divide by the total executions of those terms, then apply the formula. Every brand then shares one base.
@@ -457,8 +463,8 @@ A window that crosses a month boundary returns one `monthly` bucket per calendar
 
 **How to get correct window figures:**
 1. **Calendar month** — send that month's ISO window (mind the exclusive end, quirk 1b) with `aggregation: "monthly"`. Assert `historicalData.monthly.timestamps.length === 1` before reading any top-level rate. This works for own brand, competitors, and every filtered cut.
-2. **Monday-to-Sunday week** — weekly buckets start on Monday, so `aggregation: "weekly"` over exactly one Monday-to-Sunday window should return one bucket. Not yet tested; assert one bucket before reading the top-level values.
-3. **Any other window, own brand only** — request `daily` and compute the `executionsAnalyzed`-weighted mean of each rate across the daily buckets: `Σ(rate[i] × executionsAnalyzed[i]) / Σ executionsAnalyzed[i]`. This matched the one-bucket value to 0.1. There is no equivalent for competitors, because `competitorTimeSeriesData` only covers the trailing ~2 weeks (quirk 16b); report competitors for calendar months or single weeks only.
+2. **Monday-to-Sunday week** — weekly buckets start on Monday. Verified 2026-10-20 on 1,695 term-filtered calls: `aggregation: "weekly"` with `isoStartDate` = the Monday (or a later day of the same week) and `isoEndDate` = the **Saturday** returns exactly one bucket. Sending the Sunday returns a second bucket for the next week whenever a run happened on that Monday (quirk 1b). Still assert one bucket.
+3. **Any other window, own brand only** — request `daily` and compute the `executionsAnalyzed`-weighted mean of each rate across the daily buckets: `Σ(rate[i] × executionsAnalyzed[i]) / Σ executionsAnalyzed[i]`. This matched the one-bucket value to 0.1. `competitorTimeSeriesData` can't do the same for competitors, because it only covers the trailing ~2 weeks (quirk 16b). For competitors over any window, build from one-bucket term-week calls (quirk 36).
 4. **Trend charts** — make a *separate* `daily` call and use only its bucket arrays, never its top-level values.
 
 **How to spot that you've been hit:** a "monthly" figure equals the last element of `historicalData.daily.visibilityScore`; per-engine or per-topic values swing by 10–40 points between months while the daily series looks steady; `trends` shows a huge jump. Re-pull with one bucket before reporting anything.
@@ -476,4 +482,24 @@ The same request with `includeAnswerTexts: true` over a full month failed with H
 
 The 2026-09-22 findings in quirks 32 and 33 used a window that ended on the day of the call, which may be why they looked correct.
 
+**Re-observed 2026-10-20, with more detail.** Three past one-week windows without `includeAnswerTexts` echoed `timeFrame: "7d"` and returned near-identical payloads. Every `competitors[]` entry had `appearances: 1` with `firstSeen` = `lastSeen` = the term's **most recent run** — the brand data is a latest-run snapshot, whatever the window. With `includeAnswerTexts: true` and one `selectedTopic` per call (up to about 440 answers per call, 26 topics, no 502s), `answerTexts[].executedAt` did fall inside a 19-day window — but `competitors[]` in the same response was still the latest-run snapshot. Use the endpoint for answer texts only, and filter them by `executedAt`.
+
 **Practical guidance:** after any `/search-terms-report` call, check that every `firstSeen` / `lastSeen` (and every `answerTexts[].executedAt`, when present) falls inside the requested window. If they don't, don't use the response for that window. Use filtered `/report` calls with one bucket per period (quirk 34) instead, for example one `selectedQuery` call per term.
+
+## 36. Any window, any cut, every brand on one base: build from one-bucket term-week calls
+
+**Verified 2026-10-20 on one brand: 565 search terms (113 prompts × 5 engines) over a 19-day window split into three Monday-based weeks — 1,695 calls.** When you need competitor figures for a window that isn't a calendar month, or cuts (topic, tag, engine, industry × service) where every brand shares one base (quirk 32), neither `/search-terms-report` (quirk 35) nor `competitorTimeSeriesData` (quirk 16b) works. This does:
+
+1. For every search term and every week: `POST /report` with `selectedQuery` (exact term text), `selectedEngine` (the term's engine), `aggregation: "weekly"`, `includeNotFoundExecutions: true`, and the week's dates (end = Saturday, quirk 1b). Assert one bucket (quirk 34).
+2. Keep per call: `ownBrandMetrics.executionsAnalyzed` (the answers), the own brand's `visibilityScore`, `detectionRate`, `avgPosition`, and every `competitorMetrics[]` entry's `appearances`, `visibilityScore` and `avgRank`.
+3. Aggregate any cut by summing over its term-weeks:
+   - Visibility Score = Σ(visibilityScore × answers) / Σ answers. Rankscale's score is an average of per-answer scores (100 / (1 + 0.1 × (position − 1)) when named, 0 when not), so this is exact up to rounding.
+   - Mention rate = Σ appearances / Σ answers; average position = Σ(appearances × avgRank) / Σ appearances.
+   - Brand rank = 1 + brands with a higher aggregated Visibility Score in the same cut. Normalise and merge competitor names first (quirk 24); when two variants of one company appear in the same term-week, cap the merged `appearances` at the answers.
+
+**Cross-check against the unfiltered `/report`:** answers 4,882 = 4,882 and own-brand mentions 67 = 67 exactly; Visibility Score 1.15 bottom-up against 1.17 for the execution-weighted daily series.
+
+**What the fields mean in these calls:** `competitorMetrics[].avgRank` (and `latestRank`, equal to it here) is the brand's **average position in the answers**, rounded to 0.1 — not a rank among brands. A term-week call returns up to about 100 competitor entries (quirk 28); single prompt-engine pairs had far fewer.
+
+**Cost and speed:** each call took about 10 seconds, so throughput was about 90 calls a minute at 12–14 parallel calls — response time, not the 200/minute rate limit, was the bottleneck. 1,695 calls took about 25 minutes. Cache each call's compact result on disk, so a rerun skips finished calls.
+

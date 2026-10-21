@@ -80,7 +80,7 @@ data.competitorMetrics[]:                # grouped/summarised — TRUNCATED unle
   name, isOwnBrand, latestValue, trend,
   variations[],                          # array of STRINGS — union of raw name variants for a grouped entry
   groupMeta: {id, name, members[]},      # present ONLY on grouped entities; undocumented upstream
-  visibilityScore, latestRank, avgRank, avgSentiment, appearances,
+  visibilityScore, latestRank, avgRank, avgSentiment, appearances,   # avgRank/latestRank = average position in answers, not a rank (quirks §36)
   citationCount, detectionRate, top3, validMetricsCount
                                          # ⚠ visibilityScore / latestValue / detectionRate / top3 = LAST bucket (quirks §34);
                                          #   appearances = window sum
