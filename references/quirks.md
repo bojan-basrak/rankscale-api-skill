@@ -138,7 +138,7 @@ The `/credits` response separates **rankCredits**, **bonusRankCredits**, **analy
 - 0.25 per run of a single-engine term in the 2026-09 tests (2026-09-10 and 2026-09-22; 708 runs cost exactly 177). Which engines that batch used isn't recorded here.
 - **1.0 per run** for two Perplexity Sonar (API engine) runs on 2026-11-26: `rankCredits` fell from 8,696.5 to 8,694.5, and no other run happened in the workspace in that window.
 
-So estimate 0.25–1.0 per run, and for a big batch measure the real price on the first cycle before committing to the rest. `runway.totalCostForNextExecution` divided by the number of active terms gave about 1.04 and 1.25 per run on two workspaces — another rough cross-check. Multi-engine terms are untested and likely cost more.
+**The app publishes the prices** (engine picker in the search-term settings; table in endpoints.md, "Credit cost per run"). As of 2026-11-26: every GUI engine 0.25, API engines 1–4, several with an extra "+N" whose trigger isn't stated. Both live observations fit it: Perplexity Sonar is listed at 1, and 720 GUI runs on 2026-11-26 drew 0.25 each. The 2026-09 batch was presumably all GUI engines. Prices change, so re-check the app before quoting a large batch, and still compare the real `rankCredits` drop after the first cycle. Multi-engine terms are untested; they likely cost the sum of their engines.
 
 **`analysisCredits` is not touched.** Verified 2026-09-22: about 740 runs left it at 200. Earlier revisions of this skill told you to show `analysisCredits` before a run; that is the wrong balance and makes a well-funded account look unable to afford the runs.
 
@@ -448,7 +448,7 @@ Evidence from the 2026-09-22 field test (36 single-engine terms):
 
 **Runs vary widely in length.** Most finish in 60–70 s, but some took 10+ minutes in testing. A term with no completion after a few minutes can be re-fired: a "skipped" reply means it is still running; otherwise the earlier run failed without an error, and the new call starts a fresh one.
 
-**Cost:** 0.25–1.0 `rankCredits` per single-engine run depending on the engine, and `creditsInFlight` in `/credits` reflects runs in progress (2026-09-10 test); see quirk 10.
+**Cost:** 0.25 `rankCredits` per GUI-engine run and 1–4 (plus some extras) per API-engine run (quirk 10), and `creditsInFlight` in `/credits` reflects runs in progress (2026-09-10 test); see quirk 10.
 
 **API engines can finish inside the call.** Perplexity Sonar runs returned `200` with `successCount: 1` in 7–28 s (2026-11-26), so the 502 pattern above is a GUI-engine pattern.
 

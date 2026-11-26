@@ -10,10 +10,25 @@ const BASE = (process.env.RANKSCALE_BASE_URL || 'https://rankscale.ai').replace(
 const RATE_PER_MIN = 170; // headroom under the API's 200 requests/min
 const STAGGER_MS = 200;
 const MAX_FAILS = 5;
-// rankCredits per single-engine run. Cost varies by engine: a 2026-09 batch cost 0.25 per run,
-// while two Perplexity Sonar (API engine) runs on 2026-11-26 cost 1.0 each. Show both ends.
-const COST_PER_ENGINE_RUN = 0.25;
-const COST_PER_ENGINE_RUN_HIGH = 1.0;
+// rankCredits per run, by engine: [base, extra]. From the app's engine price list (search-term
+// engine picker), 2026-11-26. "extra" is the "+N" the app shows next to some API engines; what
+// triggers it is unconfirmed, so the high estimate includes it. Prices change: re-check the app.
+// Perplexity Sonar's 1 was confirmed live (two runs, 2.0 credits).
+const ENGINE_COST = {
+  google_ai_overview: [0.25, 0], google_ai_mode_gui: [0.25, 0], google_gemini_gui: [0.25, 0],
+  chatgpt_gui: [0.25, 0], perplexity_gui: [0.25, 0], bing_ai_mode_gui: [0.25, 0],
+  perplexity_sonar: [1, 0], perplexity_sonar_pro: [2, 0], perplexity_sonar_reasoning_pro: [2, 0],
+  'openai_gpt-5': [1, 3], 'openai_gpt-5_6_terra': [1, 2], 'openai_gpt-6_1_sol': [1, 2],
+  meta_muse_spark: [4, 0], google_gemini_30_flash: [1, 0], google_gemini_38_flash: [2, 2],
+  google_gemini_4_hydrogen: [2, 6], google_gemini_31_Pro: [4, 0], anthropic_claude_4_5_haiku: [2, 1],
+  anthropic_claude_sonnet_5_5: [3, 1], anthropic_claude_haiku_5_5: [1, 2], deepseek_chat: [1, 0],
+  mistral_large: [2, 0]
+};
+const UNKNOWN_ENGINE_COST = [0.25, 6]; // not in the list: anything from the cheapest to the dearest
+function engineCost(e) {
+  const c = ENGINE_COST[e] || UNKNOWN_ENGINE_COST;
+  return ENGINE_COST[e] ? { low: c[0], high: c[0] + c[1] } : { low: c[0], high: c[1] + 4 };
+}
 
 const USAGE = `Usage: node bulk_run.js --brand <name|id> (--topic <name|id> | --all-terms) (--target N | --add N) [options]
 
@@ -188,9 +203,17 @@ function buildPlan(brand, topic, terms, allTermsCount, credits) {
     if (missing) warnings.push(`the topic lists ${missing} search-term ID(s) that GET /search-terms did not return for this brand; they are not included.`);
   }
   if (allTermsCount >= 5000) warnings.push('GET /search-terms returned 5,000 terms, its maximum: the list may be truncated.');
-  const engineRuns = rows.reduce((a, r) => a + r.needed * Math.max(1, r.engines.length), 0);
-  const estimatedCredits = engineRuns * COST_PER_ENGINE_RUN;
-  const estimatedCreditsHigh = engineRuns * COST_PER_ENGINE_RUN_HIGH;
+  let estimatedCredits = 0, estimatedCreditsHigh = 0;
+  const unpriced = new Set();
+  for (const r of rows) for (const e of (r.engines.length ? r.engines : ['?'])) {
+    const c = engineCost(e);
+    if (!ENGINE_COST[e]) unpriced.add(e);
+    estimatedCredits += r.needed * c.low;
+    estimatedCreditsHigh += r.needed * c.high;
+  }
+  estimatedCredits = Math.round(estimatedCredits * 100) / 100;
+  estimatedCreditsHigh = Math.round(estimatedCreditsHigh * 100) / 100;
+  if (unpriced.size) warnings.push(`no price on file for: ${[...unpriced].join(', ')}. Their cost is guessed as 0.25-10 per run; check the app's engine price list.`);
   const rankCredits = credits ? credits.rankCredits : null;
   if (rankCredits != null && estimatedCreditsHigh > rankCredits) warnings.push(`the upper estimate (${estimatedCreditsHigh}) exceeds the rankCredits balance (${rankCredits}).`);
   return {
@@ -225,7 +248,8 @@ function printPlan(p) {
   console.log(`Terms:            ${p.terms} (${p.termsNeedingRuns} need runs), ${p.existingRuns} runs already`);
   console.log(`Engines:          ${Object.entries(p.engines).map(([e, n]) => `${e} x${n}`).join(', ') || 'none'}`);
   console.log(`Runs to fire:     ${p.runsNeeded}`);
-  console.log(`Estimated cost:   ~${p.estimatedCredits}–${p.estimatedCreditsHigh} rankCredits (0.25–1.0 per single-engine run; cost varies by engine, so check the rankCredits drop after the first cycle)`);
+  const costText = p.estimatedCredits === p.estimatedCreditsHigh ? `${p.estimatedCredits}` : `${p.estimatedCredits}–${p.estimatedCreditsHigh}`;
+  console.log(`Estimated cost:   ~${costText} rankCredits (per-engine prices from the app, 2026-11-26; prices change, so check the rankCredits drop after the first cycle)`);
   console.log(`rankCredits now:  ${p.rankCredits != null ? p.rankCredits : 'unknown'}${p.creditsInFlight ? `, ${p.creditsInFlight} in flight` : ''}`);
   for (const w of p.warnings) console.log(`Warning:          ${w}`);
 }

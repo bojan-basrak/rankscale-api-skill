@@ -362,6 +362,23 @@ Per the docs, the dashboard picks the snapshot from the span of a custom date ra
 | DeepSeek V3 | `deepseek_chat` | active |
 | Mistral Large | `mistral_large` | active |
 
+### Credit cost per run
+
+`rankCredits` per run of a single-engine term, from the engine picker in the app (search-term settings), **as of 2026-11-26 — prices change, so re-check the app before quoting a big batch**. "+N" is an extra charge the picker shows next to some API engines; what triggers it isn't stated (possibly web search — unconfirmed), so count it in the upper estimate.
+
+| Engine | Credits | Engine | Credits |
+|---|---|---|---|
+| All six GUI engines (`google_ai_overview`, `google_ai_mode_gui`, `google_gemini_gui`, `chatgpt_gui`, `perplexity_gui`, `bing_ai_mode_gui`) | 0.25 | `openai_gpt-5` (deprecated 2026-12-04 in the app) | 1 +3 |
+| `perplexity_sonar` | 1 (confirmed live) | `openai_gpt-5_6_terra`, `openai_gpt-6_1_sol` | 1 +2 |
+| `perplexity_sonar_pro`, `perplexity_sonar_reasoning_pro` | 2 | `meta_muse_spark` (beta) | 4 |
+| `google_gemini_30_flash` | 1 | `google_gemini_38_flash` | 2 +2 |
+| `google_gemini_4_hydrogen` | 2 +6 | `google_gemini_31_Pro` | 4 |
+| `anthropic_claude_4_5_haiku` | 2 +1 | `anthropic_claude_sonnet_5_5` | 3 +1 |
+| `anthropic_claude_haiku_5_5` | 1 +2 | `deepseek_chat` | 1 |
+| `mistral_large` | 2 | | |
+
+Live check, 2026-11-26: a 720-run GUI pilot (five GUI engines) drew exactly 180 credits (0.25 each), and two Perplexity Sonar runs drew 1.0 each. To turn credits into money, ask the user for their price per credit — it depends on their plan, so this skill doesn't store it.
+
 Some reporting paths accept friendly names (`ChatGPT`, `Perplexity`, `Gemini 2.5`, `Claude Haiku`, `Grok`, `Bing Copilot`) but **prefer IDs for integrations** — they're stable across naming changes.
 
 Note the inconsistent casing in the Gemini Pro IDs (`_Pro`, capital P) and the underscore-and-hyphen mix in the OpenAI IDs (`openai_gpt-5_6_terra`). Copy IDs exactly. Reporting responses may return legacy IDs for historical executions even after an engine is retired, so don't treat an unknown ID in a response as an error.
@@ -537,7 +554,7 @@ No body. Clears the next scheduled run. Returns `{id, status}`.
 - `503` codes: `gate_unavailable` (no run created; retry after 5 s), `acceptance_unresolved` and `submission_unresolved` (a run may exist; retry the **same** request with the same `Idempotency-Key`, or with header `X-Rankscale-Run-Id` set to `error.details.run_id` when you sent no key — never a new key), `unavailable` (async admission failed; nothing charged).
 - `409 queue_scope_rejected` (`details.reason: "ineligible_terms"`) means the term can't be queued.
 
-**Costs `rankCredits`, and the price varies by engine**: 0.25 per single-engine run in a 2026-09 batch, but 1.0 per Perplexity Sonar run on 2026-11-26 (quirks §10). Not `analysisCredits`. Show the user the `rankCredits` balance and an estimate of 0.25–1.0 per run, and confirm.
+**Costs `rankCredits`, and the price depends on the engine**: 0.25 for every GUI engine, 1–4 (some with an extra charge) for API engines — see [Credit cost per run](#credit-cost-per-run) and quirks §10. Not `analysisCredits`. Show the user the `rankCredits` balance and the per-engine estimate, and confirm.
 
 ---
 

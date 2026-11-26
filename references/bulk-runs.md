@@ -13,10 +13,10 @@ Verified in two field tests: 20 terms × 10 runs (2026-09-10) and 36 terms × 20
 | `/run` holds the connection until the run finishes, about 60–70 s for a GUI engine | Awaiting each call before the next runs one term at a time. Fire them concurrently. |
 | The gateway cuts the call at about 60 s with an HTML `502`; the run continues and completes | A 502 means "still running". Never retry it: a retry after completion is a duplicate run. |
 | A term that is running rejects another `/run` with `skippedCount: 1` ("currently being executed by scheduled function") | Each term runs one at a time. Wait for its count to rise, then re-fire. |
-| Different terms run in parallel | 36 at once worked. Larger batches are untested; the script caps concurrency at 40 by default. |
+| Different terms run in parallel | 40 at a time across 720 terms worked (2026-11-26: 720 GUI runs in 26.6 min, none stuck). More than 40 at once is untested; the script caps concurrency at 40 by default. |
 | `executionsAmount` on `GET /v1/metrics/search-terms` rises by one when a run completes | The only reliable progress signal. Never count runs from `/run` replies. |
 | `/run` works on `inactive` terms and leaves them `inactive` | Never activate terms to run them: activating schedules recurring runs that spend credits. |
-| A single-engine run costs 0.25–1.0 `rankCredits` depending on the engine (0.25 in a 2026-09 batch; 1.0 per Perplexity Sonar run in 2026-11); `analysisCredits` is untouched | Quote the range the script prints (runs × 0.25 to runs × 1.0), then check the actual `rankCredits` drop after the first cycle and tell the user before letting the rest run. |
+| A run costs 0.25 `rankCredits` on any GUI engine and 1–4 (some with an extra charge) on API engines — price table in endpoints.md; `analysisCredits` is untouched | Quote the estimate the script prints (it uses that table). Prices change: check the actual `rankCredits` drop after the first cycle, and for a large batch run a one-run-per-term pilot (`--target 1`) first. |
 
 ## Before you fire anything
 
@@ -77,7 +77,7 @@ keep all requests together under 200 per minute
 ## While it runs
 
 - The dashboard should show many terms as "Running…" at once. If only one runs at a time, the calls are being awaited in sequence. That is a client bug, not a Rankscale limit: stop and fix the loop.
-- Observed pace: most first runs completed 60–90 s after firing, and 36 terms × 20 runs took 34 minutes.
+- Observed pace: most first runs completed 60–90 s after firing, and 36 terms × 20 runs took 34 minutes. At concurrency 40 the throughput was about 27 GUI runs per minute (720 terms × 1 run in 26.6 min on 2026-11-26; 591 of the replies were 502s, 4 re-fires hit the per-term lock, no failures). Use that rate to estimate duration: runs ÷ 27 minutes at the default cap.
 - Some runs take far longer, 10+ minutes in testing. The 3-minute re-fire handles this: a "skipped" reply means the run is still going.
 - Stopping the script is safe. Runs already started finish on the server, and a `--target` rerun resumes from the live counts.
 
