@@ -16,7 +16,7 @@ Verified in two field tests: 20 terms × 10 runs (2026-09-10) and 36 terms × 20
 | Different terms run in parallel | 36 at once worked. Larger batches are untested; the script caps concurrency at 40 by default. |
 | `executionsAmount` on `GET /v1/metrics/search-terms` rises by one when a run completes | The only reliable progress signal. Never count runs from `/run` replies. |
 | `/run` works on `inactive` terms and leaves them `inactive` | Never activate terms to run them: activating schedules recurring runs that spend credits. |
-| A single-engine run costs 0.25 `rankCredits`; `analysisCredits` is untouched | Estimate the cost as runs × 0.25 and check `rankCredits`. |
+| A single-engine run costs 0.25–1.0 `rankCredits` depending on the engine (0.25 in a 2026-09 batch; 1.0 per Perplexity Sonar run in 2026-11); `analysisCredits` is untouched | Quote the range the script prints (runs × 0.25 to runs × 1.0), then check the actual `rankCredits` drop after the first cycle and tell the user before letting the rest run. |
 
 ## Before you fire anything
 

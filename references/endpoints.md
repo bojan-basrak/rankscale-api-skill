@@ -2,7 +2,7 @@
 
 Server: `https://rankscale.ai`. All endpoints sit under `/v1/metrics/`. Authentication: `Authorization: Bearer <RANKSCALE_API_KEY>`. POST and PATCH endpoints require `Content-Type: application/json`. All responses follow the `{success, data}` / `{success, error}` envelope.
 
-*Reconciled against the in-app OpenAPI 3.1.0 reference (help center → Metrics API → API Endpoint Reference) on 2026-11-26. Read-only endpoints were tested live that day; write endpoints marked "documented, not live-tested" were not.*
+*Reconciled against the in-app OpenAPI 3.1.0 reference (help center → Metrics API → API Endpoint Reference) on 2026-11-26. Read-only endpoints were tested live that day, and the write endpoints the same day on a test brand. Brand create and DELETE, prompt-research create, and the queued `/run` path (off for the test workspace) remain untested and are marked so.*
 
 **`warnings[]` — third envelope key.** A successful response may carry a top-level `warnings` array alongside `data`. It is omitted when there is nothing to report. It lists request fields the API didn't recognize (often with a did-you-mean), `selectedTopic` values on `/search-terms-report` that match no topic, and, on `/report`, an incomplete latest bucket. Example (verified live 2026-07-29):
 
@@ -330,9 +330,9 @@ Per the docs, the dashboard picks the snapshot from the span of a custom date ra
 | Google Gemini | `google_gemini_gui` | active |
 | ChatGPT | `chatgpt_gui` | active |
 | Perplexity | `perplexity_gui` | active |
-| Bing Copilot | `bing_copilot_gui` | active |
+| Bing Copilot | `bing_copilot_gui` | **refused for new and updated terms** (`deprecated_engine`, verified 2026-11-26) although the docs still list it as active; probably succeeded by Bing AI Mode. Existing terms and past results keep it. |
+| Bing AI Mode | `bing_ai_mode_gui` | **active** — accepted on create (verified 2026-11-26); missing from the docs' engine list |
 | xAI Grok | `xai_grok_gui` | **deprecated 2026-09-30, no replacement**; past results stay readable |
-| Bing AI Mode | `bing_ai_mode_gui` | in the schema's engine enum, not in the docs' engine list — status unknown |
 
 ### API engines (provider APIs)
 | Engine | ID | Status |
@@ -342,7 +342,7 @@ Per the docs, the dashboard picks the snapshot from the span of a custom date ra
 | Perplexity Sonar-Reasoning | `perplexity_sonar_reasoning` | deprecated 2025-12-15 |
 | Perplexity Sonar-Reasoning-Pro | `perplexity_sonar_reasoning_pro` | active |
 | OpenAI GPT-4o | `openai_gpt-4o` | deprecated 2026-02-16 |
-| OpenAI GPT-5 | `openai_gpt-5` | superseded 2026-09-23 by `openai_gpt-5_6_terra` for new selections; existing terms and past results keep it |
+| OpenAI GPT-5 | `openai_gpt-5` | superseded 2026-09-23 by `openai_gpt-5_6_terra`: refused for new **and patched** terms (`deprecated_engine`, verified); existing terms and past results keep it |
 | OpenAI GPT-5.6 Terra | `openai_gpt-5_6_terra` | active |
 | OpenAI GPT-6.1 Sol | `openai_gpt-6_1_sol` | active |
 | Meta Muse Spark | `meta_muse_spark` | active |
@@ -366,7 +366,7 @@ Some reporting paths accept friendly names (`ChatGPT`, `Perplexity`, `Gemini 2.5
 
 Note the inconsistent casing in the Gemini Pro IDs (`_Pro`, capital P) and the underscore-and-hyphen mix in the OpenAI IDs (`openai_gpt-5_6_terra`). Copy IDs exactly. Reporting responses may return legacy IDs for historical executions even after an engine is retired, so don't treat an unknown ID in a response as an error.
 
-*Catalog current as of the 2026-11-26 docs revision.* Engines get deprecated on a rolling basis — an unknown ID on create or patch returns `400 invalid_engine` (with the list of valid IDs), a retired one `400 deprecated_engine`.
+*Catalog current as of the 2026-11-26 docs revision, corrected by live tests the same day.* Engines get deprecated on a rolling basis — an unknown ID on create or patch returns `400 invalid_engine`, a retired one `400 deprecated_engine`. **The `invalid_engine` message lists the engines the API currently accepts — the most reliable catalog there is.** On 2026-11-26 it was: `perplexity_sonar`, `perplexity_sonar_pro`, `perplexity_sonar_reasoning_pro`, `meta_muse_spark`, `openai_gpt-5_6_terra`, `openai_gpt-6_1_sol`, `google_ai_overview`, `google_gemini_30_flash`, `google_gemini_38_flash`, `google_gemini_4_hydrogen`, `google_gemini_31_Pro`, `anthropic_claude_4_5_haiku`, `anthropic_claude_sonnet_5_5`, `anthropic_claude_haiku_5_5`, `deepseek_chat`, `mistral_large`, `perplexity_gui`, `chatgpt_gui`, `google_ai_mode_gui`, `google_gemini_gui`, `bing_ai_mode_gui`.
 
 ---
 
@@ -390,6 +390,7 @@ defaultCountry, defaultLanguage
 syncSchedules: {daily: {hour}, weekly: {weekday}, monthly: {dayOfMonth}}
 operationalTopics[]:      {topicId, name, addedAt}
 operationalSearchTerms[]: {searchTermId}
+operationalTags[]                                     # undocumented; the tags used by the brand's terms (seen 2026-11-26)
 ```
 
 ### POST `/v1/metrics/brands` — create a brand
@@ -412,7 +413,7 @@ Returns `201` `{id}`.
 
 ### PATCH `/v1/metrics/brands/{brandId}` — update a brand
 
-Body (`BrandPatchRequest`): every `BrandCreateRequest` field, all optional. **Strict validation** (documented, not live-tested): an unknown field or a wrong type returns `422` and nothing is written — so the old silent `brandInfo` round-trip failure (quirks §22) now fails loudly. `id` and `userId` are accepted and ignored. A soft-deleted brand returns `404`. Confirm with the user before calling.
+Body (`BrandPatchRequest`): every `BrandCreateRequest` field, all optional. **Strict validation** (verified 2026-11-26): an unknown field returns `422` with `details.formErrors: ["Unrecognized key(s) in object: '…'"]`, the GET's `brandInfo` object shape returns `422` with `fieldErrors.brandInfo: ["Expected array, received object"]`, and a wrong type returns `422`; nothing is written. So the old silent `brandInfo` round-trip failure (quirks §22) now fails loudly. `id` and `userId` are accepted and ignored. Sending `syncSchedules` with all three keys `null` stored `{}` (no schedules). A soft-deleted brand returns `404`. Confirm with the user before calling.
 
 ### DELETE `/v1/metrics/brands/{brandId}?confirm={brandId}` — soft-delete a brand
 
@@ -428,17 +429,17 @@ The API version of Brand Settings → brand-name analysis. It checks stored answ
 |---|---|---|
 | `GET …/analysis` | read | Runs the analysis with the saved names (`name` + `brandInfo[0].brands`). **Verified live 2026-11-26**: took ~45 s over 2,065 executions. |
 | `POST …/analysis` `{ownBrandNames?: string[]}` | read | Same, optionally with a names override for this run only. Writes nothing. |
-| `POST …/analysis/brand-names` `{brandName}` | **write** | Adds a name or wildcard pattern (for example `Acme*`) to `brandInfo[0].brands`. |
-| `DELETE …/analysis/brand-names` `{brandName}` | **write** | Removes one. Deleting the default `Name*` wildcard sticks (it is not re-seeded). |
-| `POST …/analysis/labels` `{action, brandName}` or `{action, all: true}` | **write** | `mark_own_brand` labels a false negative as Your Brand; `unmark_own_brand` clears a false positive. Rewrites stored labels on executions and citations. Returns `affectedSearchTermIds`. An unknown `brandName` returns `applied: false` and writes nothing. |
-| `POST …/analysis/recalculate` `{searchTermIds: [...]}` or `{allSearchTerms: true}` | **write** | Recalculates metrics (same as the Brand Settings action). Exactly one of the two forms, else `422`. Run it after label changes. |
+| `POST …/analysis/brand-names` `{brandName}` | **write** | Adds a name or wildcard pattern (for example `Acme*`) to `brandInfo[0].brands`. Returns `{id, brandNames[], added}`. |
+| `DELETE …/analysis/brand-names` `{brandName}` | **write** | Removes one. Returns `{id, brandNames[], removed}`. **Can add the default `Name*` wildcard** (observed 2026-11-26: removing a test name turned `["Acme"]` into `["Acme", "Acme*"]`). Check `brandNames` in the reply; deleting the wildcard itself sticks. |
+| `POST …/analysis/labels` `{action, brandName}` or `{action, all: true}` | **write** | `mark_own_brand` labels a false negative as Your Brand; `unmark_own_brand` clears a false positive. Rewrites stored labels on executions and citations. Returns `{action, applied, brandNames[], updatedDocuments, affectedSearchTermIds[]}`. An unknown `brandName` returns `applied: false` and writes nothing (verified); sending both `brandName` and `all` → `422`. |
+| `POST …/analysis/recalculate` `{searchTermIds: [...]}` or `{allSearchTerms: true}` | **write** | Recalculates metrics (same as the Brand Settings action). Exactly one of the two forms, else `422` (verified). Returns `{success, message}`; one term took ~2 s. Run it after label changes. |
 
 ```
 GET/POST …/analysis → data: {ownBrandNames[], results[], negatives[], stats{executionDocsProcessed, searchTermDocsProcessed}}
   each finding: {brandName, executionEntries, searchTermEntries, executionMatches{…}, searchTermMatches{…}}
 ```
 
-The write calls were not live-tested. Labels and recalculation change reported metrics for the whole brand history — confirm with the user, naming the findings, before calling.
+All six calls were tested live on 2026-11-26 on a test brand (labels only with a name that matched no finding). Labels and recalculation change reported metrics for the whole brand history — confirm with the user, naming the findings, before calling.
 
 ---
 
@@ -459,7 +460,7 @@ searchTermTopicRef: {id, name}
 
 ### POST `/v1/metrics/search-terms` — create one or many
 
-Body: either one object (`SearchTermCreateRequest`) or `{searchTerms: [ … ]}` with 1–100 of them. **Documented, not live-tested.** Resolves `myBrand` from `brandRef`, adds each term to the brand's operational search terms, and optionally links a topic.
+Body: either one object (`SearchTermCreateRequest`) or `{searchTerms: [ … ]}` with 1–100 of them. **Verified live 2026-11-26.** Resolves `myBrand` from `brandRef`, adds each term to the brand's operational search terms, and optionally links a topic.
 
 | Field | Type | Notes |
 |---|---|---|
@@ -468,7 +469,7 @@ Body: either one object (`SearchTermCreateRequest`) or `{searchTerms: [ … ]}` 
 | `status` | enum, **default `inactive`** | `active` \| `inactive` — created paused unless you opt in (quirks §21) |
 | `aiSearchEngines` | string[], default `["perplexity_sonar"]` | **One created term per engine**: `["chatgpt_gui","perplexity_gui"]` creates two terms. Omitted or `[]` → `perplexity_sonar`. |
 | `searchTermTopicRef` | string \| `{id, name?}` \| null | Topic to link at creation |
-| `interval` | enum | `hourly` \| `daily` \| `weekly` \| `monthly` \| `manual` |
+| `interval` | enum, **`daily` when omitted** (observed) | `hourly` \| `daily` \| `weekly` \| `monthly` \| `manual`. Send `manual` for terms you only run on demand. |
 | `intervalEveryN` | integer enum, default 1 | **only `1` or `2`** |
 | `executionLimit` | number \| null | |
 | `websearch` | boolean, default `false` | web-grounded behavior where the engine supports it |
@@ -476,23 +477,30 @@ Body: either one object (`SearchTermCreateRequest`) or `{searchTerms: [ … ]}` 
 | `competitors` | array | Can't be changed after creation |
 | `description` | string | |
 | `language` | string \| null | |
-| `region` | string \| null | **Lowercase ISO-3166 alpha-2** (`us`, `gb`, `de`). `global` is invalid. Unknown or engine-unsupported → `400 invalid_region`. |
+| `region` | string \| null | **ISO-3166 alpha-2** (`us`, `gb`, `de`); uppercase `US` was accepted and stored as `us`. `global` → `400 invalid_region` (verified). |
 | `region_string` | string \| null | **snake_case** — the one exception in an otherwise camelCase API |
 
-**All-or-nothing validation**: one bad engine, region, brand, or topic rejects the whole request before any write. The expanded count (inputs × engines) must stay within 1–100. Returns `201` with `{id}` for a single input, `{searchTerms: [{id, term}]}` for a batch. Creating an **active** term on a deprecated engine is blocked with `400 deprecated_engine`.
+**All-or-nothing validation**: one bad engine, region, brand, or topic rejects the whole request before any write (verified: a batch with one unknown engine created nothing). The expanded count (inputs × engines) must stay within 1–100. Errors carry `details[]` entries `{index, field, code, message}` pointing at the bad input.
+
+Returns `201` with `{id}` for a single object, `{searchTerms: [{id, term}]}` for a batch. **A single object with several engines returns only the first term's `id`** (verified: two engines created two terms, the reply named one). List the brand's terms afterwards to get the others, or use the batch form.
+
+**A retired engine is refused even for an inactive term** (`400 deprecated_engine`, verified with `xai_grok_gui` and `bing_copilot_gui`). Sending `brandId` instead of `brandRef` returns `422` with `fieldErrors.brandRef: ["Required"]`.
+
+Creating a term with the default `daily` interval also seems to set the brand's `syncSchedules.daily.hour` to the current UTC hour when the brand had no daily schedule (observed once, 2026-11-26). Re-read the brand after creating terms.
 
 ### PATCH `/v1/metrics/search-terms/{id}` — update one
 
-Body (`SearchTermPatchRequest`), all optional: `term`, `description`, `status`, `aiSearchEngines`, `interval`, `intervalEveryN`, `websearch`, `searchTermTopicRef`, `tags`, `region`, `region_string`, `language`, `executionLimit`. **Documented, not live-tested**:
-- **`brandRef` and `competitors` can't be changed** after creation; sending either returns `400 validation_error`. Unknown fields are rejected too (the schema forbids extra properties). `myBrand` is ignored.
-- **`aiSearchEngines` takes exactly one engine** on a patch. More than one or `[]` → `400 validation_error`; unknown → `invalid_engine`; retired → `deprecated_engine`. Switching engines doesn't create extra terms. A term that already stores several engines can still be patched on other fields.
+Body (`SearchTermPatchRequest`), all optional: `term`, `description`, `status`, `aiSearchEngines`, `interval`, `intervalEveryN`, `websearch`, `searchTermTopicRef`, `tags`, `region`, `region_string`, `language`, `executionLimit`. **Verified live 2026-11-26**:
+- **`brandRef` and `competitors` can't be changed** after creation. Sending either returns `422 validation_error` ("Unrecognized key(s) in object") — the docs say `400`. Unknown fields get the same `422`.
+- **`aiSearchEngines` takes exactly one engine** on a patch. Two engines → `400 validation_error` ("must contain exactly one engine ID"); `[]` → `400 invalid_engine`; retired → `400 deprecated_engine`, which for `openai_gpt-5` names the replacement (`openai_gpt-5_6_terra`). Switching engines doesn't create extra terms. A term that already stores several engines can still be patched on other fields.
+- Error fields read `updates[0]…` even on a single-term PATCH.
 - Changing scheduling fields recalculates the next scheduled run. A patch that would activate or keep an active term on a retired engine returns `deprecated_engine`.
 
 Returns `200`.
 
 ### PATCH `/v1/metrics/search-terms` — batch update
 
-`{updates: [{searchTermId, …same fields as above}]}`, 1–100 entries, all-or-nothing validation. Prefer it over many single PATCH calls. Returns `{searchTerms: [{id}]}`. Documented, not live-tested.
+`{updates: [{searchTermId, …same fields as above}]}`, 1–100 entries, all-or-nothing validation. Prefer it over many single PATCH calls. Returns `{searchTerms: [{id}]}`. Verified 2026-11-26; an unknown `searchTermId` in the batch returns `404 not_found` naming `updates[n].searchTermId`.
 
 ### DELETE `/v1/metrics/search-terms/{id}` — delete (confirm first)
 
@@ -510,7 +518,7 @@ No body. Clears the next scheduled run. Returns `{id, status}`.
 
 **Takes a body — an empty object `{}`** (`--data '{}'`), not a bodyless POST. A key holder without brand write access gets `403 forbidden` before anything runs.
 
-**Default (sync) path — blocks until the run finishes.** A GUI-engine run takes about 60–70 s, so the gateway usually cuts the call at ~60 s with an HTML `502` while the run completes on the server. A 502 here is not a failure: never retry it, and confirm the run through `executionsAmount` on `GET /search-terms`. A second `/run` on a term that is still executing returns `skippedCount: 1` ("currently being executed by scheduled function") and starts nothing. Works on `inactive` terms without changing their status. To run many terms, fire the calls concurrently, never one after another (quirks §31, `references/bulk-runs.md`, `scripts/bulk_run.js`).
+**Default (sync) path — blocks until the run finishes.** An API-engine run can finish inside the call (Perplexity Sonar: `200` in 7–28 s, verified 2026-11-26). A GUI-engine run takes about 60–70 s, so the gateway usually cuts the call at ~60 s with an HTML `502` while the run completes on the server. A 502 here is not a failure: never retry it, and confirm the run through `executionsAmount` on `GET /search-terms`. A second `/run` on a term that is still executing returns `skippedCount: 1` ("currently being executed by scheduled function") and starts nothing. Works on `inactive` terms without changing their status. To run many terms, fire the calls concurrently, never one after another (quirks §31, `references/bulk-runs.md`, `scripts/bulk_run.js`).
 
 ```
 200 data: {success, duplicate, totalRequested, successCount, failureCount, skippedCount,
@@ -519,7 +527,9 @@ No body. Clears the next scheduled run. Returns `{id, status}`.
 
 **The envelope lies here.** *"The envelope is successful even when the term-level result failed; inspect `data.success` and `data.results`."* A `200` with outer `success: true` can still be a failed run — see quirks §21.
 
-**Queued (async) path — documented, not live-tested, off by default.** Rankscale can enable queue routing per workspace. Where it is on:
+**Idempotency works on every path (verified 2026-11-26).** Send `X-Rankscale-Async: 1` plus `Idempotency-Key: <your key>`. In a workspace without queue routing the call runs synchronously (`200`) and the answer is stored. Resending the same key and term returned the stored `200` at once with header `Idempotent-Replayed: true`, the same `executionId`, and no second run or charge. The same key on another term returned `409 conflict` ("Idempotency key already used with a different request"). **Use a fresh key per intended run whenever a retry could happen** — it is the only safe way to retry `/run`.
+
+**Queued (async) path — off by default, not live-tested** (the test workspace doesn't have it). Rankscale can enable queue routing per workspace. Where it is on:
 - A normal call on a term whose first engine is an **API** engine may return **`202`** `{run_id, status}` instead of the 200 result. GUI terms stay on the blocking path unless GUI queueing is also enabled.
 - Header `X-Rankscale-Async: 1` asks for the 202 explicitly.
 - `202` means accepted, not succeeded. Poll **`GET https://us-central1-rankscale-2e08e.cloudfunctions.net/metricsV1SearchTermRun/v1/metrics/search-term-runs/{run_id}`** — the `rankscale.ai` path returns `404` (verified 2026-11-26). It returns `{run_id, status, total, queued, running, completed, failed, skipped, children[{searchTermId, status, executionId, errorCode}]}`; `status` is one of `queued`, `running`, `partial`, `completed`, `failed`, `unknown`.
@@ -527,7 +537,7 @@ No body. Clears the next scheduled run. Returns `{id, status}`.
 - `503` codes: `gate_unavailable` (no run created; retry after 5 s), `acceptance_unresolved` and `submission_unresolved` (a run may exist; retry the **same** request with the same `Idempotency-Key`, or with header `X-Rankscale-Run-Id` set to `error.details.run_id` when you sent no key — never a new key), `unavailable` (async admission failed; nothing charged).
 - `409 queue_scope_rejected` (`details.reason: "ineligible_terms"`) means the term can't be queued.
 
-**Costs `rankCredits`**: 0.25 per single-engine run (observed 2026-09), not `analysisCredits` (quirks §10). Show the user the `rankCredits` balance and the estimated cost, and confirm.
+**Costs `rankCredits`, and the price varies by engine**: 0.25 per single-engine run in a 2026-09 batch, but 1.0 per Perplexity Sonar run on 2026-11-26 (quirks §10). Not `analysisCredits`. Show the user the `rankCredits` balance and an estimate of 0.25–1.0 per run, and confirm.
 
 ---
 
@@ -560,11 +570,13 @@ Returns `201` `{id}`.
 
 Body (`TopicPatchRequest`): `name`, `description`, `keywords`, `brandRef`. Moving a topic between brands is a `brandRef` change (write access is needed on both brands); brand operational-topic lists are kept in sync and `myBrand` is refreshed.
 
-**Detaching is now documented as forbidden** (the docs used to say `brandRef: ""` detaches; not live-tested). Still send only the keys you are changing — never empty-string placeholders. See quirks §23.
+**Detaching is now forbidden** (verified 2026-11-26): `brandRef: ""` returns `403 forbidden`, "Topics for this API key must remain associated with a brand". Unlike the brand and search-term PATCH, **the topic PATCH accepts unknown fields silently** — `200`, no `warnings[]` (verified). Send only the keys you are changing — never empty-string placeholders. See quirks §23.
+
+`createdAt` / `updatedAt` on topics come back as `{_seconds, _nanoseconds}`, not ISO strings.
 
 ### DELETE `/v1/metrics/topics/{id}` — delete (confirm first)
 
-Deletes the topic, **unassigns its linked search terms** (they probably then count under `_orphaned`), and removes it from the brand's operational topics. Returns `{id, deleted: true}`.
+Deletes the topic, **unassigns its linked search terms** (verified: their `searchTermTopicRef` becomes `null` and they appear under `selectedTopic: "_orphaned"`), and removes it from the brand's operational topics. Returns `{id, deleted: true}`.
 
 ---
 
@@ -608,18 +620,18 @@ Prompt research generates prompt ideas for a market segment and spends `promptRe
 |---|---|---|
 | 400 | `invalid_request` | Body missing or not a JSON object |
 | 400 | `bad_request` | Reporting parameters rejected — for example only one of `isoStartDate`/`isoEndDate` (verified 2026-11-26: "Both isoStartDate and isoEndDate are required together") |
-| 400 | `validation_error` | Service-level validation (missing `name`/`term`; `brandRef` or `competitors` in a search-term PATCH; multi-engine PATCH) |
+| 400 | `validation_error` | Service-level validation (missing `name`/`term`; more than one engine in a search-term PATCH) |
 | 400 | `invalid_engine` | Unknown engine ID on create/patch; the message lists valid IDs |
 | 400 | `invalid_region` | Unknown or engine-unsupported region |
 | 400 | `deprecated_engine` | Activating / creating active / updating engines blocked because the engine is retired |
 | 400 | `confirmation_required` | Brand DELETE without a matching `confirm` |
 | 400 | `limit_reached` | Brand creation would exceed the plan's brand cap |
 | 401 | `auth_failed` | Key missing or invalid |
-| 403 | `forbidden` | Resource outside the workspace, or the key holder lacks brand read/write access |
+| 403 | `forbidden` | Resource outside the workspace, the key holder lacks brand read/write access, or a topic PATCH tried to detach the topic |
 | 404 | `not_found` | Resource missing, path ID missing, or an unknown path (now a JSON 404 on `rankscale.ai/v1/metrics/…`) |
 | 405 | `method_not_allowed` | Wrong HTTP method |
 | 409 | `conflict`, `idempotency_*`, `queue_scope_rejected` | `/run` queue and idempotency conflicts (see `/run`) |
-| 422 | `validation_error` | Schema validation, including an invalid `timeFrame` even with ISO dates (verified 2026-11-26), and unknown fields on brand/search-term PATCH — check `error.details` |
+| 422 | `validation_error` | Schema validation, including an invalid `timeFrame` even with ISO dates, unknown fields (and `brandRef`/`competitors`) on brand/search-term PATCH, and a missing `brandRef` on search-term create (all verified 2026-11-26) — check `error.details` |
 | 429 | `rate_limited` | Exceeded 200 req/min |
 | 500 | `internal_error` | Backend error |
 | 503 | `sentiment_in_progress` | `/sentiment` only — wait `error.details.retryAfterSeconds` (30) |

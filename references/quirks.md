@@ -122,7 +122,7 @@ Same value, different key, and it's not a clean per-resource split. The full con
 
 So **the search-term endpoints use both**: you list with `brandId` but create and patch with `brandRef`. Listing a brand's terms and then creating one in the same script means switching keys mid-flow — the most likely place to get this wrong.
 
-Using the wrong key on a **GET** returns `{success:false, error:{code:"validation_error"}}`. On a **POST body** it's worse: the unknown key is accepted, lands in `warnings[]`, and the required key is reported missing — so read `warnings` (quirk 1), not just the error. The brand and search-term **PATCH** bodies now reject unknown keys outright (`422`, per the 2026-11 docs; not live-tested).
+Using the wrong key on a **GET** returns `{success:false, error:{code:"validation_error"}}`. On a **search-term create**, `brandId` instead of `brandRef` now returns `422` with `fieldErrors.brandRef: ["Required"]` (verified 2026-11-26) — older revisions accepted the unknown key into `warnings[]` and then reported `brandRef` missing, so read both. The brand and search-term **PATCH** bodies reject unknown keys with `422` (verified 2026-11-26). **The topic PATCH does not**: an unknown key there returns `200` with no warning (verified), so a misspelled `brandRef` on a topic move silently does nothing — re-read the topic.
 
 ## 8. Reporting endpoints are POST, not GET
 
@@ -132,9 +132,13 @@ All reporting endpoints (`/report`, `/citations`, `/sentiment`, `/search-terms-r
 
 The `/credits` response separates **rankCredits**, **bonusRankCredits**, **analysisCredits**, and **promptResearchCredits**. These are not interchangeable — different operations consume different pools. Present them as separate lines, and surface `creditsInFlight` if non-zero (means runs are queued or executing).
 
-## 10. The `run` action consumes `rankCredits`, not `analysisCredits`
+## 10. The `run` action consumes `rankCredits`, not `analysisCredits` — and the price depends on the engine
 
-`POST /v1/metrics/search-terms/{id}/run` triggers an immediate AI-engine run for that search term. It draws on **`rankCredits`**: 0.25 per run of a single-engine term (verified 2026-09-10 and 2026-09-22; 708 runs cost exactly 177). Multi-engine terms are untested and likely cost more.
+`POST /v1/metrics/search-terms/{id}/run` triggers an immediate AI-engine run for that search term. It draws on **`rankCredits`**, and **not every engine costs the same**:
+- 0.25 per run of a single-engine term in the 2026-09 tests (2026-09-10 and 2026-09-22; 708 runs cost exactly 177). Which engines that batch used isn't recorded here.
+- **1.0 per run** for two Perplexity Sonar (API engine) runs on 2026-11-26: `rankCredits` fell from 8,696.5 to 8,694.5, and no other run happened in the workspace in that window.
+
+So estimate 0.25–1.0 per run, and for a big batch measure the real price on the first cycle before committing to the rest. `runway.totalCostForNextExecution` divided by the number of active terms gave about 1.04 and 1.25 per run on two workspaces — another rough cross-check. Multi-engine terms are untested and likely cost more.
 
 **`analysisCredits` is not touched.** Verified 2026-09-22: about 740 runs left it at 200. Earlier revisions of this skill told you to show `analysisCredits` before a run; that is the wrong balance and makes a well-funded account look unable to afford the runs.
 
@@ -142,9 +146,11 @@ Always confirm with the user and show the `rankCredits` balance and the estimate
 
 ## 11. Deprecated engines block activation
 
-If a search term has a deprecated engine attached (see the engine catalog in `endpoints.md` for current deprecation status), `activate` and `run` calls fail with `400 deprecated_engine`. The fix is to update the search term to use the replacement engine (for example `google_gemini_30_flash` instead of the older Gemini 2.0/2.5). Some engines have no replacement: `xai_grok_gui` was retired 2026-09-30 without one. An ID the catalog doesn't know returns `400 invalid_engine`, and its message lists the valid IDs.
+If a search term has a deprecated engine attached (see the engine catalog in `endpoints.md` for current deprecation status), `activate` and `run` calls fail with `400 deprecated_engine`. The fix is to update the search term to use the replacement engine (for example `google_gemini_30_flash` instead of the older Gemini 2.0/2.5). Some engines have no replacement: `xai_grok_gui` was retired 2026-09-30 without one. An ID the catalog doesn't know returns `400 invalid_engine`, and its message lists the IDs the API accepts today — trust that list over the docs.
 
-**Superseded is not deprecated.** `openai_gpt-5` was superseded by `openai_gpt-5_6_terra` on 2026-09-23 for new selections, but existing terms keep running on it. When a user compares GPT results across that date, check which ID each term uses.
+**The docs' engine list lags the API** (verified 2026-11-26). `bing_copilot_gui` is still listed as active but is refused for new and updated terms, while `bing_ai_mode_gui`, absent from the list, is accepted. A retired engine is refused even for an `inactive` create.
+
+**Superseded still blocks edits.** `openai_gpt-5` was superseded by `openai_gpt-5_6_terra` on 2026-09-23. Existing terms keep running on it, but you can't create a term on it or patch a term to it; the error names the replacement. When a user compares GPT results across that date, check which ID each term uses.
 
 ## 12. Rate limit is firm: 200 req/min per key
 
@@ -275,7 +281,11 @@ data: {success, duplicate, totalRequested, successCount, failureCount, skippedCo
 
 **Creating a search term does *not* start it.** `SearchTermCreateRequest.status` defaults to **`inactive`**, so `POST /search-terms` provisions without scheduling runs or burning credits. That makes create-then-review-then-activate the safe flow. Conversely, passing `status: "active"` at create time *does* schedule runs immediately — treat it as the same class of action as `/activate` and confirm it with the user. Creating an active term on a deprecated engine is blocked with `400 deprecated_engine`.
 
-**One create can produce several terms** (2026-11 docs, not live-tested). Each input expands into one term per engine in `aiSearchEngines`, and `{searchTerms: [...]}` takes up to 100 inputs (the expanded total must stay ≤100). An input with no engines gets `perplexity_sonar`, not nothing. So "add this prompt on ChatGPT and Perplexity" is one call that creates two terms — and an `active` batch schedules every one of them. Count the expanded terms when you confirm with the user.
+**One create can produce several terms** (verified 2026-11-26). Each input expands into one term per engine in `aiSearchEngines`, and `{searchTerms: [...]}` takes up to 100 inputs (the expanded total must stay ≤100). An input with no engines gets `perplexity_sonar`, not nothing. So "add this prompt on ChatGPT and Perplexity" is one call that creates two terms — and an `active` batch schedules every one of them. Count the expanded terms when you confirm with the user.
+
+**The single-object reply hides the extra terms.** Two engines in one object created two terms, but the reply was `{id}` with the first term's ID only. List the brand's terms afterwards (or use the batch form) before reporting what was created, or the second term is invisible to you.
+
+**An omitted `interval` means `daily`.** Combined with `status: "active"`, that is a daily credit spend; send `interval: "manual"` for on-demand terms. Creating a `daily` term also seemed to set the brand's `syncSchedules.daily.hour` to the current UTC hour on a brand that had no daily schedule (observed once). Re-read the brand after creating terms.
 
 ## 22. `brandInfo` has a different shape on input than on output
 
@@ -293,15 +303,15 @@ You cannot round-trip a brand. `GET /brands` returns:
 
 …an **array** of objects with `brands` / `products`. Different container *and* different key names.
 
-So the read-modify-write pattern — fetch a brand, tweak one alias, PATCH the object back — fails. Before the 2026-11 docs revision the `{names, productNames}` object was accepted, landed in `warnings[]`, and the alias update silently did nothing while the call returned `200`. **Per the 2026-11 docs, the brand PATCH now validates strictly**: a wrong shape or unknown field returns `422` and nothing is written (not live-tested). Either way, **translate the shape explicitly**, and re-read the brand afterwards to confirm the aliases actually changed. Aliases drive detection (quirk 3), so a dropped update quietly suppresses the brand's metrics.
+So the read-modify-write pattern — fetch a brand, tweak one alias, PATCH the object back — fails. Before the 2026-11 docs revision the `{names, productNames}` object was accepted, landed in `warnings[]`, and the alias update silently did nothing while the call returned `200`. **The brand PATCH now validates strictly** (verified 2026-11-26): the GET's object shape returns `422` with `fieldErrors.brandInfo: ["Expected array, received object"]`, an unknown field returns `422`, and nothing is written. Either way, **translate the shape explicitly**, and re-read the brand afterwards to confirm the aliases actually changed. Aliases drive detection (quirk 3), so a dropped update quietly suppresses the brand's metrics.
 
-For adding or removing one matching name, the brand-analysis endpoints are simpler: `POST` / `DELETE /v1/metrics/brands/{brandId}/analysis/brand-names` with `{brandName}` edit `brandInfo[0].brands` in place (endpoints.md, Brand analysis).
+For adding or removing one matching name, the brand-analysis endpoints are simpler: `POST` / `DELETE /v1/metrics/brands/{brandId}/analysis/brand-names` with `{brandName}` edit `brandInfo[0].brands` in place (endpoints.md, Brand analysis). **Watch the DELETE: it can add the default `Name*` wildcard.** Verified 2026-11-26 on a brand whose names were `["Acme"]`: adding then removing a test name left `["Acme", "Acme*"]`. A wildcard widens matching and can raise detection, so compare the reply's `brandNames` with the list before the call, and delete the wildcard (that deletion sticks) if it wasn't there.
 
 ## 23. Never send empty-string placeholders in a PATCH (`brandRef: ""` used to detach a topic)
 
 `PATCH /v1/metrics/topics/{topicId}` moves a topic between brands via `brandRef`. Until the 2026-11 docs revision, the docs said *"Providing an empty `brandRef` detaches the topic and clears the stored `myBrand` string,"* and the reference's own example payload was `{"name": "", "description": "", "keywords": "", "brandRef": ""}`. Copying it to rename a topic detached the topic: it stopped being a usable `selectedTopic` filter and dropped out of the brand's operational topics, so reporting cuts built on it silently returned nothing.
 
-**The 2026-11 docs say detaching is now forbidden, and the example payload is gone.** Not live-tested — an empty `brandRef` probably now returns an error rather than detaching, but don't rely on it.
+**Detaching is now forbidden, and the example payload is gone.** Verified 2026-11-26: `brandRef: ""` returns `403 forbidden`, "Topics for this API key must remain associated with a brand", and the topic stays attached. But the topic PATCH still accepts unknown fields silently (quirk 7).
 
 **The rule stands: send only the keys you intend to change.** To rename, PATCH `{"name": "New name"}` — omit `brandRef` entirely. An empty `name` or `description` would still overwrite the real value.
 
@@ -438,9 +448,13 @@ Evidence from the 2026-09-22 field test (36 single-engine terms):
 
 **Runs vary widely in length.** Most finish in 60–70 s, but some took 10+ minutes in testing. A term with no completion after a few minutes can be re-fired: a "skipped" reply means it is still running; otherwise the earlier run failed without an error, and the new call starts a fresh one.
 
-**Cost:** 0.25 `rankCredits` per single-engine run, and `creditsInFlight` in `/credits` reflects runs in progress (2026-09-10 test); see quirk 10.
+**Cost:** 0.25–1.0 `rankCredits` per single-engine run depending on the engine, and `creditsInFlight` in `/credits` reflects runs in progress (2026-09-10 test); see quirk 10.
 
-**A queued path exists now, off by default** (2026-11 docs, not live-tested). Where Rankscale has enabled queue routing for a workspace, `/run` on a term whose first engine is an API engine can answer **`202 {run_id, status}`** instead of blocking, and `X-Rankscale-Async: 1` asks for that explicitly. GUI terms stay on the blocking path unless GUI queueing is also on. A 202 is acceptance, not success: the run still executes, so never re-fire it; poll `search-term-runs/{run_id}` on the Cloud Functions host (quirk 6) or watch `executionsAmount` as before. An `Idempotency-Key` header makes retries safe on that path. `scripts/bulk_run.js` treats a 202 like a 502 — it keeps waiting and doesn't re-fire. The full status-code list is in endpoints.md.
+**API engines can finish inside the call.** Perplexity Sonar runs returned `200` with `successCount: 1` in 7–28 s (2026-11-26), so the 502 pattern above is a GUI-engine pattern.
+
+**`Idempotency-Key` makes `/run` retry-safe — verified 2026-11-26.** With `X-Rankscale-Async: 1` and a key, a workspace without queue routing ran the term synchronously and stored the answer. Resending the same key returned that answer at once (`Idempotent-Replayed: true`, same `executionId`) and did not run or charge again. The same key on a different term returned `409 conflict`. So for single runs where a retry might happen, send a fresh key per intended run and retry with the same key. Whether a key also protects a GUI run that ends in a gateway 502 is untested.
+
+**A queued path exists now, off by default** (2026-11 docs; not live-tested, because the test workspace doesn't have it). Where Rankscale has enabled queue routing for a workspace, `/run` on a term whose first engine is an API engine can answer **`202 {run_id, status}`** instead of blocking, and `X-Rankscale-Async: 1` asks for that explicitly. GUI terms stay on the blocking path unless GUI queueing is also on. A 202 is acceptance, not success: the run still executes, so never re-fire it; poll `search-term-runs/{run_id}` on the Cloud Functions host (quirk 6) or watch `executionsAmount` as before. An `Idempotency-Key` header makes retries safe on that path. `scripts/bulk_run.js` treats a 202 like a 502 — it keeps waiting and doesn't re-fire. The full status-code list is in endpoints.md.
 
 Full bulk-run procedure: `references/bulk-runs.md`. Ready-made tool: `scripts/bulk_run.js`.
 

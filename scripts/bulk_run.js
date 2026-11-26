@@ -10,7 +10,10 @@ const BASE = (process.env.RANKSCALE_BASE_URL || 'https://rankscale.ai').replace(
 const RATE_PER_MIN = 170; // headroom under the API's 200 requests/min
 const STAGGER_MS = 200;
 const MAX_FAILS = 5;
-const COST_PER_ENGINE_RUN = 0.25; // rankCredits; verified for single-engine terms (2026-09)
+// rankCredits per single-engine run. Cost varies by engine: a 2026-09 batch cost 0.25 per run,
+// while two Perplexity Sonar (API engine) runs on 2026-11-26 cost 1.0 each. Show both ends.
+const COST_PER_ENGINE_RUN = 0.25;
+const COST_PER_ENGINE_RUN_HIGH = 1.0;
 
 const USAGE = `Usage: node bulk_run.js --brand <name|id> (--topic <name|id> | --all-terms) (--target N | --add N) [options]
 
@@ -176,7 +179,7 @@ function buildPlan(brand, topic, terms, allTermsCount, credits) {
   const runsNeeded = rows.reduce((a, r) => a + r.needed, 0);
   const warnings = [];
   const multi = rows.filter(r => r.engines.length > 1).length;
-  if (multi) warnings.push(`${multi} term(s) have more than one engine. How one run of a multi-engine term counts toward executionsAmount, and what it costs, is untested: check the counts after the first cycle. The estimate assumes 0.25 per engine.`);
+  if (multi) warnings.push(`${multi} term(s) have more than one engine. How one run of a multi-engine term counts toward executionsAmount, and what it costs, is untested: check the counts after the first cycle. The estimate counts each engine as one run.`);
   const active = rows.filter(r => r.status === 'active').length;
   if (active) warnings.push(`${active} term(s) are active. Their scheduled runs also raise executionsAmount and hold the per-term lock, so they count toward the goal.`);
   if (topic && Array.isArray(topic.searchTermIds) && !args.engine) {
@@ -185,9 +188,11 @@ function buildPlan(brand, topic, terms, allTermsCount, credits) {
     if (missing) warnings.push(`the topic lists ${missing} search-term ID(s) that GET /search-terms did not return for this brand; they are not included.`);
   }
   if (allTermsCount >= 5000) warnings.push('GET /search-terms returned 5,000 terms, its maximum: the list may be truncated.');
-  const estimatedCredits = rows.reduce((a, r) => a + r.needed * COST_PER_ENGINE_RUN * Math.max(1, r.engines.length), 0);
+  const engineRuns = rows.reduce((a, r) => a + r.needed * Math.max(1, r.engines.length), 0);
+  const estimatedCredits = engineRuns * COST_PER_ENGINE_RUN;
+  const estimatedCreditsHigh = engineRuns * COST_PER_ENGINE_RUN_HIGH;
   const rankCredits = credits ? credits.rankCredits : null;
-  if (rankCredits != null && estimatedCredits > rankCredits) warnings.push(`the estimate (${estimatedCredits}) exceeds the rankCredits balance (${rankCredits}).`);
+  if (rankCredits != null && estimatedCreditsHigh > rankCredits) warnings.push(`the upper estimate (${estimatedCreditsHigh}) exceeds the rankCredits balance (${rankCredits}).`);
   return {
     createdAt: new Date().toISOString(),
     brand: { id: brand.id, name: brand.name },
@@ -199,6 +204,7 @@ function buildPlan(brand, topic, terms, allTermsCount, credits) {
     existingRuns: rows.reduce((a, r) => a + r.count, 0),
     runsNeeded,
     estimatedCredits,
+    estimatedCreditsHigh,
     rankCredits,
     creditsInFlight: credits ? credits.creditsInFlight || 0 : null,
     engines,
@@ -219,7 +225,7 @@ function printPlan(p) {
   console.log(`Terms:            ${p.terms} (${p.termsNeedingRuns} need runs), ${p.existingRuns} runs already`);
   console.log(`Engines:          ${Object.entries(p.engines).map(([e, n]) => `${e} x${n}`).join(', ') || 'none'}`);
   console.log(`Runs to fire:     ${p.runsNeeded}`);
-  console.log(`Estimated cost:   ~${p.estimatedCredits} rankCredits (0.25 per single-engine run, observed 2026-09)`);
+  console.log(`Estimated cost:   ~${p.estimatedCredits}–${p.estimatedCreditsHigh} rankCredits (0.25–1.0 per single-engine run; cost varies by engine, so check the rankCredits drop after the first cycle)`);
   console.log(`rankCredits now:  ${p.rankCredits != null ? p.rankCredits : 'unknown'}${p.creditsInFlight ? `, ${p.creditsInFlight} in flight` : ''}`);
   for (const w of p.warnings) console.log(`Warning:          ${w}`);
 }
