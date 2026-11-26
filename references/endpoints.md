@@ -1,8 +1,10 @@
 # Rankscale Metrics API — endpoint reference
 
-Server: `https://rankscale.ai`. All endpoints sit under `/v1/`. Authentication: `Authorization: Bearer <RANKSCALE_API_KEY>`. POST endpoints require `Content-Type: application/json`. All responses follow the `{success, data}` / `{success, error}` envelope.
+Server: `https://rankscale.ai`. All endpoints sit under `/v1/metrics/`. Authentication: `Authorization: Bearer <RANKSCALE_API_KEY>`. POST and PATCH endpoints require `Content-Type: application/json`. All responses follow the `{success, data}` / `{success, error}` envelope.
 
-**`warnings[]` — third envelope key.** A successful response may carry a top-level `warnings` array alongside `data` when the request contained fields the API didn't recognize. It is omitted entirely when there's nothing to report. Example (verified live 2026-07-29):
+*Reconciled against the in-app OpenAPI 3.1.0 reference (help center → Metrics API → API Endpoint Reference) on 2026-11-26. Read-only endpoints were tested live that day; write endpoints marked "documented, not live-tested" were not.*
+
+**`warnings[]` — third envelope key.** A successful response may carry a top-level `warnings` array alongside `data`. It is omitted when there is nothing to report. It lists request fields the API didn't recognize (often with a did-you-mean), `selectedTopic` values on `/search-terms-report` that match no topic, and, on `/report`, an incomplete latest bucket. Example (verified live 2026-07-29):
 
 ```json
 {"success": true, "data": {...}, "warnings": [
@@ -11,22 +13,27 @@ Server: `https://rankscale.ai`. All endpoints sit under `/v1/`. Authentication: 
 ]}
 ```
 
-**Always check `warnings` before trusting a reporting response** — it is the fastest way to catch the camelCase trap in quirks §1. Request bodies allow additional properties, so a mistyped field never errors; it lands here instead.
+**Always check `warnings` before trusting a reporting response** — it is the fastest way to catch the camelCase trap in quirks §1. Reporting bodies allow additional properties, so a mistyped field never errors; it lands here instead. The brand and search-term PATCH bodies are the exception: they reject unknown fields (see those sections).
 
-Rate limit: **200 requests per minute per API key.** Response headers include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (seconds to window reset), and `X-API-Version` (currently `1`). The API echoes any `X-Request-Id` you send.
+Rate limit: **200 requests per minute per API key.** Response headers include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (seconds to window reset), `X-API-Version` (currently `1`), and `Cache-Control: private, no-store`. The API echoes any `X-Request-Id` you send.
 
 Auth fallback for clients that can't set headers: `?api_key=$RANKSCALE_API_KEY` query param. Prefer the header form.
 
-The API is available on **Agency Growth** and **Enterprise** plans only.
+The API is available on **Pro+, Growth, and Enterprise** plans. Keys come from Settings → Integrations.
+
+**Permissions.** A workspace member's key reads and writes the workspace owner's data, but each call is still checked against the key holder's own permissions: brand-scoped reads need brand read access, and writes to existing brands, search terms, and topics need brand write access, the same as in the UI. Creating a brand needs workspace-level write access in managed workspaces (owners and whitelabel members are exempt). Missing access returns `403 forbidden`.
 
 ## Contents
 - [Reporting](#reporting) — `/report`, `/search-terms-report`, `/sentiment`, `/citations`
+- [Insight reports](#insight-reports) — `/shopping`, `/ads`, `/sources`, `/fanout`, `/local-results`, `/follow-up-forms`
+- [Raw executions](#raw-executions) — `/executions`
 - [Shared reporting filters](#shared-reporting-filters)
 - [Engine ID catalog](#engine-id-catalog)
-- [Brands](#brands)
-- [Search terms](#search-terms)
+- [Brands](#brands) (including brand analysis)
+- [Search terms](#search-terms) (including runs)
 - [Topics](#topics)
 - [Credits](#credits)
+- [Prompt research](#prompt-research)
 - [Error codes](#error-codes)
 - [Not covered: Share Links API](#not-covered-share-links-api)
 
@@ -43,19 +50,22 @@ Body (`MetricsReportRequest`):
 | Field | Type | Notes |
 |---|---|---|
 | `brandId` | string, required | The brand to report on |
-| `timeFrame` | enum string | `24h`, `7d`, `30d`, `3m`, `1y`. **Avoid for user-facing numbers — presets disagree with the equivalent ISO window and the dashboard; use `isoStartDate`+`isoEndDate` (quirks §27).** |
+| `timeFrame` | enum string, default `7d` | `24h`, `7d`, `30d`, `3m`, `1y`. **Not a no-op when you send ISO dates: it selects the trailing-average snapshot behind every value** (`24h`/`7d` → 24-hour average, `30d` → 7-day, `3m`/`1y` → 30-day). Always send it explicitly (quirks §27). An invalid value returns `422` even when ISO dates are present. |
 | `aggregation` | enum string | `hourly`, `daily`, `weekly`, `monthly` — bucket size for time series. **Also decides what the top-level rates mean: they are the LAST bucket's values (quirks §34).** For window figures, choose the value that yields exactly one bucket (calendar month → `monthly`). |
-| `periodOffset` | integer, default 0 | Shifts the preset window back; 0=current, 1=previous, … |
-| `isoStartDate` | string | Custom range start. Paired with `isoEndDate`. Overrides `timeFrame`+`periodOffset`. |
-| `isoEndDate` | string | Custom range end. Paired with `isoStartDate`. |
+| `periodOffset` | integer, default 0 | Shifts the preset window back; 0=current, 1=previous, … Ignored when ISO dates are set. |
+| `isoStartDate` | string | Custom range start. Paired with `isoEndDate`; sending only one returns `400 bad_request`. Replaces the preset as the execution window. |
+| `isoEndDate` | string | Custom range end. A start after the end returns `400 bad_request`. |
 | `userTimezone` | string | IANA tz, e.g. `Europe/Berlin` — affects day-boundary alignment |
 | `selectedTopic` | string \| string[] | Topic ID, name, `_orphaned`, array, or `"all"` |
 | `selectedTags` | string \| string[] | Tag, `__UNTAGGED__`, array, or `"all"` |
+| `tagFilterMode` | `contains` (default) \| `does_not_contain` | `does_not_contain` keeps the terms that do *not* match `selectedTags` |
+| `tagMatchMode` | `any` (default) \| `all` | `all` requires every selected tag on the same term; applied before `tagFilterMode` |
 | `selectedEngine` | string \| string[] | Engine ID (preferred) or friendly name, array, or `"all"` |
 | `selectedQuery` | string \| string[] | Exact search-term query, array, or `"all"` |
 | `searchTermId` | string | **Ignored on `/report`** — dropped to `warnings[]`, returns the whole workspace. Filter with `selectedQuery` instead (quirks §1). |
 | `includeNotFoundExecutions` | boolean | Whether executions where the brand wasn't found count toward metrics. `/report` only — ignored on `/search-terms-report`. |
-| `showLastRunMetrics` | boolean | Include the latest single-run snapshot alongside the window |
+| `showLastRunMetrics` | boolean | `true` = the dashboard's "Raw latest" (`lastRunMetrics`); ignores the snapshot mapping. `false`/omitted = "Trailing average". |
+| `includeOpenBucketMetadata` | boolean | Keeps the `openBucket` coverage block when the latest bucket is still collecting scheduled prompts. Off by default; the `warnings[]` entry appears either way. |
 
 Response (`data` object, observed shape):
 
@@ -64,16 +74,19 @@ data.ownBrandMetrics:
   name, aliases[]
   visibilityScore, sentiment, avgPosition, detectionRate, top3   # ⚠ LAST bucket of `aggregation`, NOT the window (quirks §34)
   mentions, sources, citations, executionsAnalyzed               # window sums of the bucket arrays (quirks §4)
-  validMetricsCount
-  trends: { visibilityScore, sentiment, mentions, citations, avgPosition, detectionRate, top3 }
+  ownedCitations                                                 # undocumented, new by 2026-11; meaning unclear (quirks §13b)
+  validMetricsCount                                              # number of buckets, not executions
+  openBucket                                                     # only with includeOpenBucketMetadata and an incomplete last bucket
+  trends: { visibilityScore, sentiment, mentions, sources, citations, avgPosition, detectionRate, top3, executionsAnalyzed }
                                         # ⚠ last bucket minus previous bucket — NOT window vs. previous window (quirks §5)
   historicalData:
     hourly, daily, weekly, monthly      # only the one matching `aggregation` is populated
-    each contains: timestamps[] + parallel arrays for each metric, plus brandNotFound[]
+    each contains: timestamps[] + parallel arrays: visibilityScore, sentiment, mentions, sources, citations,
+                   citationCounts, ownedCitations, avgPosition, detectionRate, top3, executionsAnalyzed, brandNotFound
   topicMetricsData:
     hourly, daily, weekly, monthly      # per-topic time series; each entry has topicId, topicName,
                                         # plus the same metric arrays + timestamps[]
-  engineMetricsData: similar shape, per AI engine
+  engineMetricsData: same shape, per AI engine (now documented upstream)
   preselectionWhitelist[], preselectionBlacklist[], manualWhitelist[], manualBlacklist[]
 
 data.competitorMetrics[]:                # grouped/summarised — TRUNCATED unless filtered by query (quirks §28)
@@ -95,24 +108,24 @@ Example:
 curl -X POST https://rankscale.ai/v1/metrics/report \
   -H "Authorization: Bearer $RANKSCALE_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"brandId":"brand_abc123","isoStartDate":"2026-05-01","isoEndDate":"2026-05-30","aggregation":"monthly","includeNotFoundExecutions":true}'
+  -d '{"brandId":"brand_abc123","timeFrame":"7d","isoStartDate":"2026-05-01","isoEndDate":"2026-05-30","aggregation":"monthly","includeNotFoundExecutions":true}'
 ```
 
-(Uses ISO dates, not a `timeFrame` preset — see quirks §27. `isoEndDate` is exclusive, so `2026-05-30` covers all of May — quirks §1b. `monthly` returns one bucket, so the top-level values are May's — quirks §34. For a chart series, repeat the call with `"aggregation":"daily"` and read only `historicalData.daily`.)
+(ISO dates set the window; `timeFrame` is sent explicitly because it still picks the trailing-average snapshot — quirks §27. `isoEndDate` is exclusive, so `2026-05-30` covers all of May — quirks §1b. `monthly` returns one bucket, so the top-level values are May's — quirks §34. For a chart series, repeat the call with `"aggregation":"daily"` and read only `historicalData.daily`.)
 
 ### POST `/v1/metrics/search-terms-report` — per-search-term snapshots
 
-Same shared filters. Supports `includeAnswerTexts: true` to include the raw AI answer text for each execution — a **much** heavier payload (~8.5 MB over a 3-month window for 63 terms / 2,065 executions); always `-o` to a file.
+Same shared filters, plus `searchTermId` (accepted here, unlike on the other reporting endpoints) and `includeAnswerTexts: true` to include the raw AI answer text for each execution — a **much** heavier payload (~8.5 MB over a 3-month window for 63 terms / 2,065 executions); always `-o` to a file.
 
-**Verify the window in the data, not just in the echo.** For windows that ended in the past, this endpoint has echoed the custom window in `requestedDateRange` while returning per-term data from other dates (quirks §35). Check that `firstSeen`/`lastSeen` and `answerTexts[].executedAt` fall inside the window before using the response.
+**The per-term metrics are each term's latest stored snapshot, not the requested window** — now stated in the docs and re-verified 2026-11-26 (quirks §35). With ISO dates, the range length picks a `timeFrame` (≤1 day → `24h`, ≤7 → `7d`, ≤30 → `30d`, ≤90 → `3m`, more → `1y`), and that picks which snapshot is returned; a `timeFrame` you send is ignored for the metrics. The dates and `periodOffset` only filter `answerTexts`. Use it for answer texts and for "latest state per term"; use `/report` for metrics over an exact range.
 
-**No brand grouping.** Unlike `/report`'s grouped `competitorMetrics[]`, this endpoint returns **raw per-execution brand detections** with no entity consolidation — normalise and group names yourself before matching against `/report` output (quirks §29). `includeNotFoundExecutions` is a `/report`-only field and is ignored here (lands in `warnings[]`).
+**No brand grouping.** Unlike `/report`'s grouped `competitorMetrics[]`, this endpoint returns **raw per-execution brand detections** with no entity consolidation — normalise and group names yourself before matching against `/report` output (quirks §29). `includeNotFoundExecutions` is a `/report`-only field and is ignored here (lands in `warnings[]`). A `selectedTopic` that matches no topic ID or name adds a `warnings[]` entry.
 
 Response (`data`):
 
 ```
-data.timeFrame                                          # echoed (e.g. "7d") even for a custom ISO window - ignore it then
-data.requestedDateRange: {source, startDate, endDate}   # echo of the resolved window — check this
+data.timeFrame                                          # the inferred/used frame (e.g. "30d" for a 29-day custom range)
+data.requestedDateRange: {source, startDate, endDate}   # source "custom" or "timeFrame"; the window applied to answerTexts
 data.searchTerms[]:
   searchTermId, query, aiSearchEngines[], tags[], status
   topic: {id, name}
@@ -124,9 +137,9 @@ data.searchTerms[]:
   answerTexts[]: {executionId, executedAt, engine, answerText}   # only with includeAnswerTexts; texts appear capped at 5,000 characters
 ```
 
-`requestedDateRange` is the cheapest way to confirm the window the API actually applied (cf. quirks §1). **On this endpoint the end date is inclusive**: `isoEndDate: "2026-09-24"` resolved to `endDate: 2026-09-24T23:59:59.999Z` (observed 2026-09-22), unlike `/report`'s exclusive end (quirks §1b).
+**On this endpoint the end date is inclusive**: `isoEndDate: "2026-06-29"` resolved to `endDate: 2026-06-29T23:59:59.999Z` (observed 2026-09-22 and 2026-11-26), unlike `/report`'s exclusive end (quirks §1b).
 
-Per term, these numbers are exact and reproduce Rankscale's Visibility Index formula. That makes this the right source for per-response metrics across a snapshot or topic (quirks §32 and §33, SKILL.md §9).
+Per term, these numbers are exact and reproduce Rankscale's Visibility Index formula (quirks §32 and §33, SKILL.md §9) — for the snapshot they describe.
 
 ### POST `/v1/metrics/sentiment` — brand sentiment
 
@@ -135,6 +148,10 @@ Returns aggregate sentiment plus keyword clouds for the tracked brand and compet
 | Field | Type | Notes |
 |---|---|---|
 | `deduplicated` | boolean | Deduplicates sentiment response paths where supported. Adds per-search-term cuts. |
+
+**Window semantics differ from `/report`.** Scores use the execution window (ISO dates or the preset), not a trailing-average snapshot. `timeFrame` (default `7d`) only picks the competitor allowlist, using the Sentiment tab's mapping (`24h` → 24-hour, `7d` → 7-day, anything else → 30-day).
+
+**`503 sentiment_in_progress`.** An identical request (same key, same body) that is still computing after about 45 s returns `503` with `error.details.retryAfterSeconds` (30). Wait that long, then retry; don't retry at once. For 5 minutes after it finishes, identical requests return the stored result.
 
 Response (`data`) — observed shape is wider than the published schema:
 
@@ -168,10 +185,12 @@ URL- and domain-level citation aggregations with breakdowns by engine, query, ow
 | `deduplicated` | boolean | Deduplicates citation response paths where supported. Adds `data.searchTermsById`. |
 | `uncapped` | boolean | Bypasses the default **5,000 unique-URL** detail cap for API callers. A final response-size guard may still trim the JSON — check `paginationInfo.responseTrimmed`. |
 
+ISO dates select the citation window; `timeFrame` (default `7d`) still selects the per-URL `timestampFormat`: `24h` → `full`, `7d`/`30d` → `daily`, `3m`/`1y` → `weekly`.
+
 ```bash
 curl -X POST 'https://rankscale.ai/v1/metrics/citations?deduplicated=true&uncapped=true' \
   -H "Authorization: Bearer $RANKSCALE_API_KEY" -H "Content-Type: application/json" \
-  -d '{"brandId":"brand_abc123","timeFrame":"30d"}'
+  -d '{"brandId":"brand_abc123","timeFrame":"7d","isoStartDate":"2026-06-01","isoEndDate":"2026-06-29"}'
 ```
 
 Response (`data`):
@@ -181,96 +200,189 @@ totalCitations        # sum of all occurrences (e.g. 16599)
 uniqueCitations       # distinct normalized URLs (e.g. 4008) — what the 5,000 cap counts
 uniqueDomains         # distinct domains (e.g. 1008)
 totalBrands           # undocumented; brands in the citation breakdown
-timestampFormat       # undocumented; bucket the API chose, e.g. "weekly"
+timestampFormat       # full | daily | weekly — picked by timeFrame
 paginationInfo: {hasMore, totalCount, returnedCount,
                  citationsCapped, brandsCapped, capBypassed,
                  maxCitations: 5000, maxBrands: 50,
                  responseTrimmed, returnedDomainCount, totalDomainCount}
+freshness: {dataUpdatedThrough, generatedAt, source, isLastGood, refreshQueued}   # undocumented; seen 2026-11-26
+dashboardSummary: {topDomains[{url, occurrences, trend}], …}                     # undocumented; seen 2026-11-26
 domainSummary: {topDomainsOverall, topDomainsByEngine, topDomainsByQuery,
                 topDomainsByOwnBrandCitations, topDomainsByCompetitor}
 citationsByDomain[]: {domain, occurrences, citations[]}   # `citations` is URLs, not a count (quirks §13b)
+  each URL: {url, normalizedUrl, occurrences, engineAppearances, engineTimeCounts,
+             firstSeenAt, lastSeenAt, category, searchTerms[], brands[], counts, countsGranularity}
 searchTermsById       # only with deduplicated: true
 ```
 
-`paginationInfo` is the full cap-diagnostics block (only `responseTrimmed` is documented upstream). Read it before claiming a citation list is complete — see quirks §13c. A `3m` pull runs ~3.9 MB; write it to a file.
+`paginationInfo` is the full cap-diagnostics block (only `responseTrimmed` is documented upstream). Read it before claiming a citation list is complete — see quirks §13c. `freshness.dataUpdatedThrough` shows how current the aggregated citation data is. A `3m` pull runs ~3.9 MB, an uncapped month ~2.7–5.7 MB; write it to a file.
+
+---
+
+## Insight reports
+
+Six POST endpoints that return the dashboard's Brand Details insight views. All take `brandId` (required), the time-window fields, and the filters in [Shared reporting filters](#shared-reporting-filters), plus `selectedBrandMode` (`all` \| `branded` \| `non-branded`) and `uncapped: true` to lift their default list caps. Each response carries `requestedDateRange` (check it) and a `truncated` block that says which lists were capped. **All six were called live on 2026-11-26 and returned `200`** (one brand, 63 terms, a one-month window). The rows of this table are window semantics from the docs.
+
+| Endpoint | What it returns | Own options | Default caps | Size, 1 month |
+|---|---|---|---|---|
+| `/v1/metrics/shopping` | Products, merchants, buybox winners, detection-rate series, engine breakdown. Only shopping-capable GUI engines (`chatgpt_gui`, `google_ai_mode_gui`, `bing_copilot_gui`). | `aggregationLevel`, `itemLimit`, `providerLimit` | 200 items, 100 providers | ~0.9 MB |
+| `/v1/metrics/ads` | Sponsored-ad placements: advertisers, appearance rates, share of voice, creative samples, ads by day. Only `chatgpt_gui`, `google_ai_mode_gui`. | `aggregationLevel`, `advertiserLimit` | 100 advertisers | ~65 KB |
+| `/v1/metrics/sources` | The Source Box: cross-term domain leaderboard, per-term engine groups, own-domain overview. | `domainLimit`, `termLimit` | 100 domains, 200 terms | ~0.8 MB |
+| `/v1/metrics/fanout` | Query fanout: coverage KPIs (with previous window and delta), top fanout queries, daily activity, probed site domains. | `queryLimit`, `siteDomainLimit` | 200 queries, 50 domains | ~0.2 MB |
+| `/v1/metrics/local-results` | Google local / Maps place results: Share, Avg. Position, Detection %, Top-3 with previous-period values, per-engine breakdown, top places, trend, prompt coverage, insights. Only map-capable engines. | `aggregationLevel` (default `daily`), `placeLimit`, `promptLimit` (1–1000) | 50 places, 100 prompts | ~8 KB (no places) |
+| `/v1/metrics/follow-up-forms` | ChatGPT Follow-up Forms: form rate vs. previous period, form-rate series, top clarifying questions with pre-selected answers, follow-up prompts, per-prompt form rates. `chatgpt_gui` only, so no engine filter. | `aggregationLevel` (`auto` default), `questionLimit`, `promptLimit`, `termLimit` | 50 questions, 25 follow-up prompts, 100 prompts | ~3 KB (no data) |
+
+Response top-level keys (observed 2026-11-26, matching the schema):
+
+```
+shopping:  timeFrame, aggregationLevel, requestedDateRange, summary{totalRuns, totalRunsWithShopping, shoppingDetectionRate,
+           itemCount, providerCount, ownProvider}, items[], providers[], series[], runSeries[], buyboxWinnersByDay[],
+           engineBreakdown[], searchTermsSummary[], truncated{items, providers, responseSizeLimited}
+ads:       timeFrame, aggregationLevel, requestedDateRange, summary{totalRunsWithAds, totalAdEligibleRuns, advertiserCount,
+           ownAppearances, ownShareOfVoice, ownAdvertiser}, adPlacements[], adsByDay[], truncated
+sources:   timeFrame, requestedDateRange, summary{totalTerms, termCountWithSources, domainCount, ownDomain{…}}, domains[], terms[], truncated
+fanout:    timeFrame, requestedDateRange, language, ownedDomains[], aggregatedAtISO, kpis, previousKpis, kpisDelta, previousWindow,
+           summary, fanouts[], dailyActivity[], siteDomainLeaderboard[], appendixInsights, truncated
+local-results:   brandId, timeFrame, aggregationLevel, requestedDateRange, comparisonWindow, aggregatedAt, engines[], window,
+                 kpis{share, avgPosition, detectionRate, top3Rate, mapResultsRate, reach, closestCompetitor, comparisonInsufficient},
+                 engineBreakdown[], places[], trend, promptCoverage, insights[], summary, truncated
+follow-up-forms: brandId, engine, timeFrame (null with custom dates), requestedDateRange, aggregationLevel, aggregatedAtISO,
+                 trackingStartedAt, includesPreRollout, window{current, previous, previousStatus, previousDateRange, formRateDeltaPp},
+                 series[], questions[], followUpPrompts[], terms[], summary, truncated
+```
+
+Rules that differ per endpoint:
+- **`/shopping` and `/ads`** take the window from the ISO dates; `aggregationLevel` only rebuckets the series.
+- **`/local-results`** rejects requests that need more than 10,000 prompts with `400`; narrow the filters. Its numbers match Brand Details → Local Results.
+- **`/follow-up-forms`** uses UTC calendar days with an **inclusive** end day. Form rate = runs with a form ÷ checked runs. Tracking started **2026-10-09 22:02 UTC** (`trackingStartedAt`); earlier runs are unchecked, earlier days show `formRate: null`, and the previous period is skipped (`previousStatus: "before_rollout"`) when it ends before that date. It returns `400` above 10,000 matching prompts or when the response stays too large after trimming.
+- All six page through search terms server-side, so they can be slow (20–30 s observed). Write the bigger ones (`/shopping`, `/sources`) to a file.
+
+---
+
+## Raw executions
+
+### POST `/v1/metrics/executions` — raw run records, cursor-paginated
+
+Returns the stored execution records (one per AI answer) for a list of search terms, newest first. **Verified live 2026-11-26.**
+
+| Field | Type | Notes |
+|---|---|---|
+| `searchTermIds` | string[], **required** | From `GET /search-terms`. Duplicates are ignored. Every ID must be in the workspace and readable, or the whole request fails. |
+| `isoStartDate` / `isoEndDate` | string | Paired. **Both ends inclusive**; date-only values mean the start / end of that UTC day. |
+| `limit` | integer, default 100 | Max 500; max 50 with `includeRawProviderResponse`. |
+| `cursor` | string | `nextCursor` from the previous page. Omit on the first page. |
+| `includeRawProviderResponse` | boolean, default false | Adds the full provider payload. Heavy — keep off unless needed. |
+| `includeMetrics` | boolean, default false | Adds `visibilityScores {latest, h24, d7, d30}` from the term's metrics document (all `null` for old runs, observed). |
+
+```
+data: {executions[], nextCursor, hasMore, totalEstimate}   # totalEstimate on the first page only
+each execution (observed 2026-11-26; the schema documents the first block):
+  id, searchTermId, term, topicName, tags[], query, engine, executedAt, response, myBrand, brandRef, citations[], companies[]
+  rank, foundCompetitors, webSearch, websiteMentioned, region, citationCategories, mapEntries,
+  searchQueryFanout, searchQueryFanoutParsed                                   # undocumented extras
+  companies[]: {name, isOwnBrand, isCompetitor, rank, citationsMentioned[], sentiment[{percentage, reason}], …}
+```
+
+Page with `nextCursor` until `hasMore` is `false`. Cost fields and HTML snapshot paths are never returned. `response` holds the full answer text, so this is the per-answer source for brand-detection checks, citation lists, and fanout queries over an exact window — `/search-terms-report` can't give metrics for a past window (quirks §35).
 
 ---
 
 ## Shared reporting filters
 
-All four reporting endpoints accept the same time-window and filter fields.
+The reporting endpoints accept the same time-window and filter fields (`/executions` takes only its own fields).
 
 **Time windows:**
-- `isoStartDate` + `isoEndDate`: custom range (paired). **Prefer this for everything user-facing** — presets return different numbers for the same span (quirks §27). Overrides `timeFrame`/`periodOffset`. `isoEndDate` is exclusive (quirks §1b).
-- `timeFrame`: preset window. `24h | 7d | 30d | 3m | 1y`. Probe use only — see quirks §27.
-- `periodOffset`: integer, moves the preset N periods into the past. Tied to presets, so avoid it; use an explicit ISO window instead.
-- `aggregation`: `hourly | daily | weekly | monthly`. On `/report`, top-level rates are the last bucket's values; request one bucket per period for window figures (quirks §34).
-- `userTimezone`: IANA tz string
+- `isoStartDate` + `isoEndDate`: custom range (paired; one alone, an invalid value, or start after end → `400 bad_request`). Replaces `timeFrame`/`periodOffset` **as the execution window**. On `/report` and `/citations`, `isoEndDate` reaches one day too far (quirks §1b); `/search-terms-report`, `/executions` and `/follow-up-forms` treat it as inclusive.
+- `timeFrame`: `24h | 7d | 30d | 3m | 1y`, default `7d`. **Still active with ISO dates**: on `/report` it picks the trailing-average snapshot, on `/citations` the `timestampFormat`, on `/sentiment` the competitor allowlist (quirks §27). Send it explicitly every time.
+- `periodOffset`: integer, moves the preset N periods into the past. Ignored when ISO dates are set.
+- `aggregation`: `hourly | daily | weekly | monthly`, `/report` only (the insight reports use `aggregationLevel`). On `/report`, top-level rates are the last bucket's values; request one bucket per period for window figures (quirks §34).
+- `userTimezone`: IANA tz string. Not accepted by `/citations` (lands in `warnings[]`).
+
+**Trailing-average snapshot mapping** (`/report`, and per term on `/search-terms-report`; "one window down"):
+
+| `timeFrame` | Snapshot | Average over |
+|---|---|---|
+| `24h`, `7d` (default) | `snapshotH24` | 24 hours |
+| `30d` | `snapshotD7` | 7 days |
+| `3m`, `1y` | `snapshotD30` | 30 days |
+| any, with `showLastRunMetrics: true` | `lastRunMetrics` | none ("Raw latest") |
+
+Per the docs, the dashboard picks the snapshot from the span of a custom date range (since Rankscale's RS-1059 change): up to 7 days → 24-hour, 8–89 days → 7-day, 90+ days → 30-day. A named dashboard preset keeps its own mapping (for example "Month to date" stays on 7-day). Not yet cross-checked against the dashboard.
 
 **Filters** (AND across fields, OR within arrays):
-- `selectedTopic` — topic ID/name, `_orphaned`, array, or `"all"`
+- `selectedTopic` — topic ID, case-insensitive topic name, `_orphaned`, array, or `"all"`
 - `selectedTags` — tag, `__UNTAGGED__`, array, or `"all"`
-- `selectedEngine` — engine ID, array, or `"all"` (prefer IDs over friendly names)
+- `tagFilterMode` — `contains` (default) or `does_not_contain`
+- `tagMatchMode` — `any` (default) or `all` (every selected tag on the same term; the one exception to OR-within-arrays)
+- `selectedEngine` — engine ID, array, or `"all"` (prefer IDs). Filters at the search-term level; a matched term's metrics are not split per engine.
 - `selectedQuery` — exact query string, array, or `"all"`
-- `searchTermId` — single search-term ID. **Ignored on `/report`** (dropped to `warnings[]`, returns the whole workspace) — use `selectedQuery` there instead (quirks §1).
+- `searchTermId` — single search-term ID. **Only `/search-terms-report` accepts it**; the others drop it to `warnings[]` and return the whole workspace — use `selectedQuery` there instead (quirks §1).
 
 ---
 
 ## Engine ID catalog
 
 ### GUI engines (browser-based)
-| Engine | ID |
-|---|---|
-| Google AI Overview | `google_ai_overview` |
-| Google AI Mode | `google_ai_mode_gui` |
-| Google Gemini | `google_gemini_gui` |
-| ChatGPT | `chatgpt_gui` |
-| Perplexity | `perplexity_gui` |
-| xAI Grok | `xai_grok_gui` |
-| Bing Copilot | `bing_copilot_gui` |
+| Engine | ID | Status |
+|---|---|---|
+| Google AI Overview | `google_ai_overview` | active |
+| Google AI Mode | `google_ai_mode_gui` | active |
+| Google Gemini | `google_gemini_gui` | active |
+| ChatGPT | `chatgpt_gui` | active |
+| Perplexity | `perplexity_gui` | active |
+| Bing Copilot | `bing_copilot_gui` | active |
+| xAI Grok | `xai_grok_gui` | **deprecated 2026-09-30, no replacement**; past results stay readable |
+| Bing AI Mode | `bing_ai_mode_gui` | in the schema's engine enum, not in the docs' engine list — status unknown |
 
 ### API engines (provider APIs)
 | Engine | ID | Status |
 |---|---|---|
-| Perplexity Sonar | `perplexity_sonar` | active |
+| Perplexity Sonar | `perplexity_sonar` | active — **the default when a create omits `aiSearchEngines`** |
 | Perplexity Sonar-Pro | `perplexity_sonar_pro` | active |
 | Perplexity Sonar-Reasoning | `perplexity_sonar_reasoning` | deprecated 2025-12-15 |
 | Perplexity Sonar-Reasoning-Pro | `perplexity_sonar_reasoning_pro` | active |
 | OpenAI GPT-4o | `openai_gpt-4o` | deprecated 2026-02-16 |
-| OpenAI GPT-5 | `openai_gpt-5` | active |
+| OpenAI GPT-5 | `openai_gpt-5` | superseded 2026-09-23 by `openai_gpt-5_6_terra` for new selections; existing terms and past results keep it |
+| OpenAI GPT-5.6 Terra | `openai_gpt-5_6_terra` | active |
+| OpenAI GPT-6.1 Sol | `openai_gpt-6_1_sol` | active |
+| Meta Muse Spark | `meta_muse_spark` | active |
 | Google Gemini 1.5 Flash | `google_gemini_15` | deprecated 2025-09-24 |
 | Google Gemini 2.0 Flash | `google_gemini_20` | deprecated 2026-04-01 → `google_gemini_30_flash` |
-| Google Gemini 2.5 Flash | `google_gemini_25` | deprecates 2026-06-17 → `google_gemini_30_flash` |
+| Google Gemini 2.5 Flash | `google_gemini_25` | deprecated 2026-06-17 → `google_gemini_30_flash` |
 | Google Gemini 3 Flash | `google_gemini_30_flash` | active |
+| Google Gemini 3.8 Flash | `google_gemini_38_flash` | active |
+| Google Gemini 4 Hydrogen | `google_gemini_4_hydrogen` | active |
 | Google Gemini 3 Pro | `google_gemini_30_Pro` | **deprecated** → `google_gemini_31_Pro` |
 | Google Gemini 3.1 Pro | `google_gemini_31_Pro` | active |
-| Anthropic Claude 3.5 Sonnet | `anthropic_claude_3_5_sonnet` | active |
+| Anthropic Claude 3.5 Sonnet | `anthropic_claude_3_5_sonnet` | still in the schema enum, dropped from the docs' engine list — treat as retired |
 | Anthropic Claude 3.5 Haiku | `anthropic_claude_3_5_haiku` | deprecated 2026-02-19 |
-| Anthropic Claude 4.5 Haiku | `anthropic_claude_4_5_haiku` | active |
+| Anthropic Claude Haiku 4.5 | `anthropic_claude_4_5_haiku` | active |
+| Anthropic Claude Sonnet 5.5 | `anthropic_claude_sonnet_5_5` | active |
+| Anthropic Claude Haiku 5.5 | `anthropic_claude_haiku_5_5` | active |
 | DeepSeek V3 | `deepseek_chat` | active |
 | Mistral Large | `mistral_large` | active |
 
-Some endpoints accept friendly names (`ChatGPT`, `Perplexity`, `Gemini 2.5`, `Claude Haiku`, `Grok`, `Bing Copilot`) but **prefer IDs for integrations** — they're stable across naming changes.
+Some reporting paths accept friendly names (`ChatGPT`, `Perplexity`, `Gemini 2.5`, `Claude Haiku`, `Grok`, `Bing Copilot`) but **prefer IDs for integrations** — they're stable across naming changes.
 
-Note the inconsistent casing in the Gemini Pro IDs (`_Pro`, capital P) versus every other ID. Copy them exactly. Reporting responses may return legacy IDs for historical executions even after an engine is retired, so don't treat an unknown ID in a response as an error.
+Note the inconsistent casing in the Gemini Pro IDs (`_Pro`, capital P) and the underscore-and-hyphen mix in the OpenAI IDs (`openai_gpt-5_6_terra`). Copy IDs exactly. Reporting responses may return legacy IDs for historical executions even after an engine is retired, so don't treat an unknown ID in a response as an error.
 
-*Catalog current as of the 2026-07-29 docs revision.* Engines get deprecated on a rolling basis — if `400 deprecated_engine` fires on an ID listed active here, the catalog has moved on.
+*Catalog current as of the 2026-11-26 docs revision.* Engines get deprecated on a rolling basis — an unknown ID on create or patch returns `400 invalid_engine` (with the list of valid IDs), a retired one `400 deprecated_engine`.
 
 ---
 
 ## Workspace endpoints — the `limit` param
 
-All three list endpoints (`/brands`, `/search-terms`, `/topics`) take a `limit` query param: integer, **min 1, max 5000, default 1000**. There is no cursor or offset — `limit` is the only control, so a workspace with more than 1,000 records of a kind gets a silently truncated list unless you raise it. See quirks §20.
+All three list endpoints (`/brands`, `/search-terms`, `/topics`) take a `limit` query param: integer, **min 1, max 5000, default 1000**. There is no cursor or offset. **`GET /search-terms` also takes `uncapped=true`**, which returns every operational term. Otherwise a workspace with more than 1,000 records of a kind gets a silently truncated list unless you raise `limit`. See quirks §20. `GET /prompt-researches` takes the same `limit`.
 
-Create calls return **`201`** with `data: {id}`. Patch calls return `200` with `data: {id}`. Delete calls return `200` with `data: {id, deleted: true}`.
+Create calls return **`201`** with `data: {id}` (a batch search-term create returns `data: {searchTerms[{id, term}]}`). Patch calls return `200` with `data: {id}`. Delete calls return `200` with `data: {id, deleted: true}`.
 
 ---
 
 ## Brands
 
-### GET `/v1/metrics/brands?limit=1000` — list brands
+### GET `/v1/metrics/brands?limit=5000` — list brands
 
-Returns `data.brands[]`:
+Lists the brands the key holder can read. Soft-deleted brands are omitted. Returns `data.brands[]`:
 ```
 id, name, description, url, additionalDomains[], createdAt
 brandInfo: {names[], productNames[], description}     # NOTE: output shape ≠ input shape (quirks §22)
@@ -287,7 +399,7 @@ Body (`BrandCreateRequest`). Enforces plan brand limits (`400 limit_reached`).
 | Field | Type | Notes |
 |---|---|---|
 | `name` | string, **required** | min length 1 |
-| `url` | string, **required** | min length 1 — *also required; the skill previously listed only `name`* |
+| `url` | string, **required** | min length 1 |
 | `description` | string | |
 | `additionalDomains` | string[] | UI shows a `…15` cap next to this field — treat 15 as a likely max, unconfirmed |
 | `brandInfo` | **array** of `{brands[], products[]}` | `BrandInfoInput[]` — **not** the `{names, productNames}` shape the GET returns (quirks §22) |
@@ -300,24 +412,44 @@ Returns `201` `{id}`.
 
 ### PATCH `/v1/metrics/brands/{brandId}` — update a brand
 
-Body (`BrandPatchRequest`): every `BrandCreateRequest` field, all optional (`name`, `url`, `description`, `additionalDomains`, `brandInfo`, `defaultCountry`, `defaultLanguage`, `insightsEnabled`, `syncSchedules`). "Partially updates public brand fields. Internal identifiers and ownership fields cannot be overwritten." Confirm with the user before calling.
+Body (`BrandPatchRequest`): every `BrandCreateRequest` field, all optional. **Strict validation** (documented, not live-tested): an unknown field or a wrong type returns `422` and nothing is written — so the old silent `brandInfo` round-trip failure (quirks §22) now fails loudly. `id` and `userId` are accepted and ignored. A soft-deleted brand returns `404`. Confirm with the user before calling.
 
-### DELETE `/v1/metrics/brands/{brandId}` — delete a brand
+### DELETE `/v1/metrics/brands/{brandId}?confirm={brandId}` — soft-delete a brand
 
-No body. Per the docs it "deletes a brand owned by the workspace and **detaches or deactivates related records**" — so topics and search terms are cascaded, not orphaned. Returns `{id, deleted: true}`.
+**Documented, not live-tested.** The same soft delete the app uses: the brand is hidden, its active search terms are paused, and its data is kept. **The call must repeat the brand ID** in the `confirm` query param (or a JSON body `{"confirm": "<brandId>"}`); without a match it returns `400 confirmation_required` and changes nothing. Repeating it on a removed brand is idempotent (it finishes pausing any still-active terms). Returns `{id, deleted: true}`.
 
-**Destructive — always confirm with user, naming the brand explicitly, and say that its topics and search terms are detached/deactivated too.**
+**Destructive — always confirm with the user, naming the brand explicitly, and say that its active search terms are paused.**
+
+### Brand analysis — false positives and false negatives
+
+The API version of Brand Settings → brand-name analysis. It checks stored answers against the brand's matching names and reports **false positives** (`results`: answers labelled "Your Brand" that the current names don't match) and **false negatives** (`negatives`: names that look like the brand but aren't labelled). All paths use `{brandId}`.
+
+| Call | Access | What it does |
+|---|---|---|
+| `GET …/analysis` | read | Runs the analysis with the saved names (`name` + `brandInfo[0].brands`). **Verified live 2026-11-26**: took ~45 s over 2,065 executions. |
+| `POST …/analysis` `{ownBrandNames?: string[]}` | read | Same, optionally with a names override for this run only. Writes nothing. |
+| `POST …/analysis/brand-names` `{brandName}` | **write** | Adds a name or wildcard pattern (for example `Acme*`) to `brandInfo[0].brands`. |
+| `DELETE …/analysis/brand-names` `{brandName}` | **write** | Removes one. Deleting the default `Name*` wildcard sticks (it is not re-seeded). |
+| `POST …/analysis/labels` `{action, brandName}` or `{action, all: true}` | **write** | `mark_own_brand` labels a false negative as Your Brand; `unmark_own_brand` clears a false positive. Rewrites stored labels on executions and citations. Returns `affectedSearchTermIds`. An unknown `brandName` returns `applied: false` and writes nothing. |
+| `POST …/analysis/recalculate` `{searchTermIds: [...]}` or `{allSearchTerms: true}` | **write** | Recalculates metrics (same as the Brand Settings action). Exactly one of the two forms, else `422`. Run it after label changes. |
+
+```
+GET/POST …/analysis → data: {ownBrandNames[], results[], negatives[], stats{executionDocsProcessed, searchTermDocsProcessed}}
+  each finding: {brandName, executionEntries, searchTermEntries, executionMatches{…}, searchTermMatches{…}}
+```
+
+The write calls were not live-tested. Labels and recalculation change reported metrics for the whole brand history — confirm with the user, naming the findings, before calling.
 
 ---
 
 ## Search terms
 
-### GET `/v1/metrics/search-terms?brandId={brandId}&limit=1000` — list
+### GET `/v1/metrics/search-terms?brandId={brandId}&limit=5000` — list
 
-`brandId` **required** (this endpoint uses `brandId`; the POST/PATCH bodies use `brandRef` — see quirks §7). Returns `data.searchTerms[]`:
+`brandId` **required** (this endpoint uses `brandId`; the POST/PATCH bodies use `brandRef` — see quirks §7). Add `uncapped=true` to return every term. Returns `data.searchTerms[]`:
 
 ```
-id, term, aiSearchEngines[], status, executionsAmount
+id, term, aiSearchEngines[], status, executionsAmount, tags[]
 interval, region, websearch
 createdAt, lastExecutionTime, nextScheduledExecutionTime    # the two times may be null
 searchTermTopicRef: {id, name}
@@ -325,57 +457,75 @@ searchTermTopicRef: {id, name}
 
 `executionsAmount` is the term's lifetime count of completed runs. It rises by one when a run completes, and `lastExecutionTime` moves at the same moment, so it is the progress signal for `/run` (quirks §31, `references/bulk-runs.md`).
 
-### POST `/v1/metrics/search-terms` — create
+### POST `/v1/metrics/search-terms` — create one or many
 
-Body (`SearchTermCreateRequest`). Resolves `myBrand` from `brandRef`, adds the term to the brand's operational search terms, and optionally links a topic.
+Body: either one object (`SearchTermCreateRequest`) or `{searchTerms: [ … ]}` with 1–100 of them. **Documented, not live-tested.** Resolves `myBrand` from `brandRef`, adds each term to the brand's operational search terms, and optionally links a topic.
 
 | Field | Type | Notes |
 |---|---|---|
 | `brandRef` | string, **required** | **`brandRef`, not `brandId`** (quirks §7) |
 | `term` | string, **required** | the query text |
 | `status` | enum, **default `inactive`** | `active` \| `inactive` — created paused unless you opt in (quirks §21) |
-| `aiSearchEngines` | string[] | engine IDs |
+| `aiSearchEngines` | string[], default `["perplexity_sonar"]` | **One created term per engine**: `["chatgpt_gui","perplexity_gui"]` creates two terms. Omitted or `[]` → `perplexity_sonar`. |
+| `searchTermTopicRef` | string \| `{id, name?}` \| null | Topic to link at creation |
 | `interval` | enum | `hourly` \| `daily` \| `weekly` \| `monthly` \| `manual` |
 | `intervalEveryN` | integer enum, default 1 | **only `1` or `2`** |
 | `executionLimit` | number \| null | |
 | `websearch` | boolean, default `false` | web-grounded behavior where the engine supports it |
 | `tags` | string[] | |
-| `competitors` | array | |
+| `competitors` | array | Can't be changed after creation |
 | `description` | string | |
 | `language` | string \| null | |
-| `region` | string \| null | |
+| `region` | string \| null | **Lowercase ISO-3166 alpha-2** (`us`, `gb`, `de`). `global` is invalid. Unknown or engine-unsupported → `400 invalid_region`. |
 | `region_string` | string \| null | **snake_case** — the one exception in an otherwise camelCase API |
 
-Returns `201` `{id}`. Creating an **active** term on a deprecated engine is blocked with `400 deprecated_engine`.
+**All-or-nothing validation**: one bad engine, region, brand, or topic rejects the whole request before any write. The expanded count (inputs × engines) must stay within 1–100. Returns `201` with `{id}` for a single input, `{searchTerms: [{id, term}]}` for a batch. Creating an **active** term on a deprecated engine is blocked with `400 deprecated_engine`.
 
-### PATCH `/v1/metrics/search-terms/{id}` — update
+### PATCH `/v1/metrics/search-terms/{id}` — update one
 
-Body (`SearchTermPatchRequest`): all of the above, all optional (including `brandRef`, `term`, `status`). Returns `200`.
+Body (`SearchTermPatchRequest`), all optional: `term`, `description`, `status`, `aiSearchEngines`, `interval`, `intervalEveryN`, `websearch`, `searchTermTopicRef`, `tags`, `region`, `region_string`, `language`, `executionLimit`. **Documented, not live-tested**:
+- **`brandRef` and `competitors` can't be changed** after creation; sending either returns `400 validation_error`. Unknown fields are rejected too (the schema forbids extra properties). `myBrand` is ignored.
+- **`aiSearchEngines` takes exactly one engine** on a patch. More than one or `[]` → `400 validation_error`; unknown → `invalid_engine`; retired → `deprecated_engine`. Switching engines doesn't create extra terms. A term that already stores several engines can still be patched on other fields.
+- Changing scheduling fields recalculates the next scheduled run. A patch that would activate or keep an active term on a retired engine returns `deprecated_engine`.
+
+Returns `200`.
+
+### PATCH `/v1/metrics/search-terms` — batch update
+
+`{updates: [{searchTermId, …same fields as above}]}`, 1–100 entries, all-or-nothing validation. Prefer it over many single PATCH calls. Returns `{searchTerms: [{id}]}`. Documented, not live-tested.
 
 ### DELETE `/v1/metrics/search-terms/{id}` — delete (confirm first)
 
-Returns `{id, deleted: true}`.
+Deletes the term, its citation chunks, and its brand/topic references. Returns `{id, deleted: true}`.
 
 ### POST `/v1/metrics/search-terms/{id}/activate` — resume scheduled runs
 
-No body. "Activates a search term and schedules the next run when applicable." Returns `{id, status}`. Errors with `400 deprecated_engine` if any attached engine is retired.
+No body. Schedules the next run when applicable. Returns `{id, status}`. Errors with `400 deprecated_engine` if any attached engine is retired.
 
 ### POST `/v1/metrics/search-terms/{id}/deactivate` — pause
 
-No body. Returns `{id, status}`.
+No body. Clears the next scheduled run. Returns `{id, status}`.
 
 ### POST `/v1/metrics/search-terms/{id}/run` — trigger immediate run
 
-**Takes a body — an empty object `{}`** (`--data '{}'`), not a bodyless POST. Runs the term through the shared backend execution pipeline.
+**Takes a body — an empty object `{}`** (`--data '{}'`), not a bodyless POST. A key holder without brand write access gets `403 forbidden` before anything runs.
 
-**Blocks until the run finishes.** A GUI-engine run takes about 60–70 s, so the gateway usually cuts the call at ~60 s with an HTML `502` while the run completes on the server. A 502 here is not a failure: never retry it, and confirm the run through `executionsAmount` on `GET /search-terms`. A second `/run` on a term that is still executing returns `skippedCount: 1` ("currently being executed by scheduled function") and starts nothing. Works on `inactive` terms without changing their status. To run many terms, fire the calls concurrently, never one after another (quirks §31, `references/bulk-runs.md`, `scripts/bulk_run.js`).
+**Default (sync) path — blocks until the run finishes.** A GUI-engine run takes about 60–70 s, so the gateway usually cuts the call at ~60 s with an HTML `502` while the run completes on the server. A 502 here is not a failure: never retry it, and confirm the run through `executionsAmount` on `GET /search-terms`. A second `/run` on a term that is still executing returns `skippedCount: 1` ("currently being executed by scheduled function") and starts nothing. Works on `inactive` terms without changing their status. To run many terms, fire the calls concurrently, never one after another (quirks §31, `references/bulk-runs.md`, `scripts/bulk_run.js`).
 
 ```
-data: {success, duplicate, totalRequested, successCount, failureCount, skippedCount,
-       results[]: {searchTermId, success, executionId, error}}
+200 data: {success, duplicate, totalRequested, successCount, failureCount, skippedCount,
+           results[]: {searchTermId, success, executionId, error}}
 ```
 
-**The envelope lies here.** The docs are explicit: *"The envelope is successful even when the term-level result failed; inspect `data.success` and `data.results`."* A `200` with outer `success: true` can still be a failed run — see quirks §21.
+**The envelope lies here.** *"The envelope is successful even when the term-level result failed; inspect `data.success` and `data.results`."* A `200` with outer `success: true` can still be a failed run — see quirks §21.
+
+**Queued (async) path — documented, not live-tested, off by default.** Rankscale can enable queue routing per workspace. Where it is on:
+- A normal call on a term whose first engine is an **API** engine may return **`202`** `{run_id, status}` instead of the 200 result. GUI terms stay on the blocking path unless GUI queueing is also enabled.
+- Header `X-Rankscale-Async: 1` asks for the 202 explicitly.
+- `202` means accepted, not succeeded. Poll **`GET https://us-central1-rankscale-2e08e.cloudfunctions.net/metricsV1SearchTermRun/v1/metrics/search-term-runs/{run_id}`** — the `rankscale.ai` path returns `404` (verified 2026-11-26). It returns `{run_id, status, total, queued, running, completed, failed, skipped, children[{searchTermId, status, executionId, errorCode}]}`; `status` is one of `queued`, `running`, `partial`, `completed`, `failed`, `unknown`.
+- `Idempotency-Key: <your key>` makes a retry safe: the same key and term replay the same run (header `Idempotent-Replayed: true`) and nothing is charged again. The same key on a different term returns `409 conflict`. While the keyed run is going: `409 idempotency_key_in_progress`. If its answer was lost: `409 idempotency_key_outcome_unknown` (it never runs again under that key).
+- `503` codes: `gate_unavailable` (no run created; retry after 5 s), `acceptance_unresolved` and `submission_unresolved` (a run may exist; retry the **same** request with the same `Idempotency-Key`, or with header `X-Rankscale-Run-Id` set to `error.details.run_id` when you sent no key — never a new key), `unavailable` (async admission failed; nothing charged).
+- `409 queue_scope_rejected` (`details.reason: "ineligible_terms"`) means the term can't be queued.
 
 **Costs `rankCredits`**: 0.25 per single-engine run (observed 2026-09), not `analysisCredits` (quirks §10). Show the user the `rankCredits` balance and the estimated cost, and confirm.
 
@@ -383,7 +533,7 @@ data: {success, duplicate, totalRequested, successCount, failureCount, skippedCo
 
 ## Topics
 
-### GET `/v1/metrics/topics?brandRef={brandId}&limit=1000` — list topics for a brand
+### GET `/v1/metrics/topics?brandRef={brandId}&limit=5000` — list topics for a brand
 
 Note the param name is **`brandRef`** here, not `brandId`. Returns `data.topics[]`:
 
@@ -408,39 +558,47 @@ Returns `201` `{id}`.
 
 ### PATCH `/v1/metrics/topics/{id}` — update or **move to another brand**
 
-Body (`TopicPatchRequest`): `name`, `description`, `keywords`, `brandRef`. Moving a topic between brands is confirmed to be a `brandRef` change — brand operational-topic lists are kept in sync automatically and `myBrand` is refreshed.
+Body (`TopicPatchRequest`): `name`, `description`, `keywords`, `brandRef`. Moving a topic between brands is a `brandRef` change (write access is needed on both brands); brand operational-topic lists are kept in sync and `myBrand` is refreshed.
 
-**⚠ `brandRef: ""` detaches the topic** from its brand and clears `myBrand`. The docs' own example payload ships `"brandRef": ""` — copying it verbatim silently detaches. Omit the key entirely when you only mean to rename. See quirks §23.
+**Detaching is now documented as forbidden** (the docs used to say `brandRef: ""` detaches; not live-tested). Still send only the keys you are changing — never empty-string placeholders. See quirks §23.
 
 ### DELETE `/v1/metrics/topics/{id}` — delete (confirm first)
 
-Returns `{id, deleted: true}`.
+Deletes the topic, **unassigns its linked search terms** (they probably then count under `_orphaned`), and removes it from the brand's operational topics. Returns `{id, deleted: true}`.
 
 ---
 
 ## Credits
 
-### GET `/v1/metrics/credits` — balances and runway
+### GET `/v1/metrics/credits` — balances, optionally runway
 
-Returns:
+Returns the balances only, unless you pass **`includeRunway=true`** (verified 2026-11-26 — this is why some earlier responses had no runway):
 ```
 data:
   rankCredits, bonusRankCredits, analysisCredits, promptResearchCredits, creditsInFlight
-  runway:
+  runway:                                   # only with includeRunway=true
     estimatedRunwayHours, creditsPerHourAvg, totalCostForNextExecution
-    nextBilling: {_seconds, _nanoseconds}   # may be null
+    nextBilling                             # ISO 8601 string or null (was {_seconds, _nanoseconds} before)
     simulationLimitedByBilling, simulationLimitedByHorizon
-    breakdown: [...]
-  dashboardRunway:                          # dashboard-style burn-rate runway metrics
+    breakdown: {hourly, daily, weekly, monthly}   # observed as an object of counts, not an array
+  dashboardRunway:                          # only with includeRunway=true — dashboard-style burn-rate runway
 ```
 
-`runway` and `dashboardRunway` can be missing entirely: a 2026-09-22 response carried only `rankCredits`, `bonusRankCredits`, `analysisCredits`, `promptResearchCredits`, and `creditsInFlight`. Guard before reading them. Search-term runs draw on `rankCredits` (quirks §10).
+Search-term runs draw on `rankCredits` (quirks §10). `creditsInFlight` includes holds for scheduled runs, not just runs in progress; stale holds are released after 60 min (API engines) or 90 min (GUI), with no guaranteed maximum.
 
-Convert `estimatedRunwayHours / 24` for days. `nextBilling._seconds` is a Unix epoch timestamp; the field can also come back `null` (no scheduled billing date), so guard before reading into it.
+Convert `estimatedRunwayHours / 24` for days. `runway` is the detailed simulation; `dashboardRunway` is the burn-rate view the app's dashboard shows. They can disagree — `runway` is bounded by `simulationLimitedByBilling` / `simulationLimitedByHorizon`, so quote `runway.estimatedRunwayHours` and mention which limit capped it rather than mixing the two.
 
-`runway` is the detailed simulation; `dashboardRunway` is the burn-rate view the app's dashboard shows. They can disagree — `runway` is bounded by `simulationLimitedByBilling` / `simulationLimitedByHorizon`, so quote `runway.estimatedRunwayHours` and mention which limit capped it rather than mixing the two.
+---
 
-The endpoint also documents `404 not_found` and `405 method_not_allowed` alongside the usual auth/rate-limit errors. It takes no body and no filters — it's the one plain `GET` in the reporting set.
+## Prompt research
+
+Prompt research generates prompt ideas for a market segment and spends `promptResearchCredits`.
+
+| Call | Notes |
+|---|---|
+| `GET /v1/metrics/prompt-researches?limit=…&brandId=…` | Lists research documents; `brandId` optional. Verified live 2026-11-26 (`data.promptResearches[]`). |
+| `POST /v1/metrics/prompt-researches` | `{input: {segment, region, output_language}, provider?: "gpt5" (default) \| "gemini", brandId?}`. Returns **`202`** with the running record (`id, status, provider, input, usage, text, durationMs, brandId`); poll the GET calls for the result. **Spends credits — confirm first.** Not live-tested. |
+| `GET /v1/metrics/prompt-researches/{id}` | One document. |
 
 ---
 
@@ -449,16 +607,23 @@ The endpoint also documents `404 not_found` and `405 method_not_allowed` alongsi
 | HTTP | Code | When |
 |---|---|---|
 | 400 | `invalid_request` | Body missing or not a JSON object |
-| 400 | `validation_error` | Service-level validation (e.g. missing `name` or `term` on create) |
-| 400 | `limit_reached` | Brand creation would exceed plan's brand cap |
-| 400 | `deprecated_engine` | Activating / creating active / updating engines blocked because engine is deprecated |
+| 400 | `bad_request` | Reporting parameters rejected — for example only one of `isoStartDate`/`isoEndDate` (verified 2026-11-26: "Both isoStartDate and isoEndDate are required together") |
+| 400 | `validation_error` | Service-level validation (missing `name`/`term`; `brandRef` or `competitors` in a search-term PATCH; multi-engine PATCH) |
+| 400 | `invalid_engine` | Unknown engine ID on create/patch; the message lists valid IDs |
+| 400 | `invalid_region` | Unknown or engine-unsupported region |
+| 400 | `deprecated_engine` | Activating / creating active / updating engines blocked because the engine is retired |
+| 400 | `confirmation_required` | Brand DELETE without a matching `confirm` |
+| 400 | `limit_reached` | Brand creation would exceed the plan's brand cap |
 | 401 | `auth_failed` | Key missing or invalid |
-| 403 | `forbidden` | Resource doesn't belong to the effective workspace |
-| 404 | `not_found` | Resource missing or path ID missing |
+| 403 | `forbidden` | Resource outside the workspace, or the key holder lacks brand read/write access |
+| 404 | `not_found` | Resource missing, path ID missing, or an unknown path (now a JSON 404 on `rankscale.ai/v1/metrics/…`) |
 | 405 | `method_not_allowed` | Wrong HTTP method |
-| 422 | `validation_error` | Schema validation — check `error.details` |
+| 409 | `conflict`, `idempotency_*`, `queue_scope_rejected` | `/run` queue and idempotency conflicts (see `/run`) |
+| 422 | `validation_error` | Schema validation, including an invalid `timeFrame` even with ISO dates (verified 2026-11-26), and unknown fields on brand/search-term PATCH — check `error.details` |
 | 429 | `rate_limited` | Exceeded 200 req/min |
 | 500 | `internal_error` | Backend error |
+| 503 | `sentiment_in_progress` | `/sentiment` only — wait `error.details.retryAfterSeconds` (30) |
+| 503 | `gate_unavailable`, `acceptance_unresolved`, `submission_unresolved`, `unavailable` | `/run` queue path (see `/run`) |
 
 Error envelope:
 ```json
@@ -469,7 +634,7 @@ Error envelope:
 }}
 ```
 
-A non-JSON `404` with HTML body almost always means a wrong path — most often `/api/v1/...` instead of `/v1/...`. A non-JSON **`502`** with an HTML body is different: transient gateway failure on a heavy response, not a path error. Retry it. See quirks §6.
+A non-JSON `404` with HTML body almost always means a wrong path — most often `/api/v1/...` instead of `/v1/...`. A non-JSON **`502`** with an HTML body is different: transient gateway failure on a heavy response, not a path error. Retry it — except on `/run` (quirks §6).
 
 ---
 

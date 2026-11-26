@@ -150,6 +150,9 @@ call, not call it. For actual data pulls you need one of the tools above.
 - **Citations**: which third-party sources AI models cite for your tracked terms
 - **Sentiment**: positive/neutral/negative breakdowns
 - **Search-term reports**: per-query performance
+- **Insight reports**: shopping, ads, sources, query fanout, local/Maps results, ChatGPT follow-up forms
+- **Raw AI answers**: every stored answer for chosen search terms over an exact window
+- **Brand-name analysis**: false positives/negatives in brand detection (fixes ask first)
 - **Workspace**: list/create/edit brands, topics, and search terms (writes always ask for confirmation)
 - **Bulk runs**: run every search term in a topic N times, all in parallel (`scripts/bulk_run.js`, dry run first)
 - **Credits**: balance + runway estimate
@@ -158,7 +161,7 @@ call, not call it. For actual data pulls you need one of the tools above.
 
 - The skill saves full JSON responses into a `Rankscale/` folder in your current working directory, so you can ask follow-up questions or build charts without re-calling the API.
 - Destructive actions (delete, deactivate, run-now which costs credits) always ask before executing. Bulk runs start with a dry run that shows the number of runs and the estimated `rankCredits` cost.
-- For any window a report will show, use explicit `isoStartDate`/`isoEndDate` dates rather than a `timeFrame` preset — presets can return different numbers than the matching ISO window and the dashboard. Always sanity-check that the returned window matches what you asked for.
+- For any window a report will show, use explicit `isoStartDate`/`isoEndDate` dates **and** an explicit `timeFrame` (normally `"7d"`). The dates set the window, but `timeFrame` still picks the trailing-average snapshot and changes the numbers. Always sanity-check that the returned window matches what you asked for.
 
 ## Trouble?
 

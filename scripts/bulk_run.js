@@ -272,8 +272,16 @@ async function execute(plan) {
       .then(r => {
         const d = r.json && r.json.data;
         const first = d && Array.isArray(d.results) ? d.results[0] : null;
+        const errCode = r.json && r.json.error && r.json.error.code;
         let outcome;
         if (r.status === 502 || r.status === 504) outcome = 'gateway';
+        // 202 = accepted into Rankscale's run queue (only where Rankscale enabled queue routing for the
+        // workspace, API engines). The run will execute: keep waiting for executionsAmount, never re-fire.
+        else if (r.status === 202) outcome = 'queued';
+        // 503 gate_unavailable: no run was created, safe to retry. Any other 503 code
+        // (acceptance_unresolved, submission_unresolved, unavailable) may already have a run: wait, don't re-fire.
+        else if (r.status === 503 && errCode === 'gate_unavailable') outcome = 'rate_limited';
+        else if (r.status === 503) outcome = 'gateway';
         else if (r.status === 429) outcome = 'rate_limited';
         else if (d && (d.skippedCount > 0 || d.duplicate)) outcome = 'locked';
         else if (d && d.successCount > 0) outcome = 'ok';

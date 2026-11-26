@@ -1,6 +1,6 @@
 ---
 name: rankscale-api-skill
-description: Query the Rankscale AI brand-visibility API — list brands, pull reporting metrics (visibility, sentiment, citations, search terms), check credits, manage workspace items (brands, topics, search terms), and trigger search-term runs, including bulk runs that execute every prompt in a topic N times in parallel. Use this whenever the user mentions Rankscale, RS, brand visibility tracking, AI brand mentions, GEO/AEO analytics, or asks about how a brand they track appears in AI assistant responses. Trigger even if they don't name the API explicitly — phrases like "how is my brand doing this week", "show me citations for brand X", "what's my credit balance", "list my tracked brands", "add a search term", "run a search term", "run all prompts in this topic 20 times", "run every prompt-engine pair", or "do a snapshot run" all warrant this skill.
+description: Query the Rankscale AI brand-visibility API — list brands, pull reporting metrics (visibility, sentiment, citations, search terms), insight reports (shopping, ads, sources, query fanout, local/Maps results, ChatGPT follow-up forms), raw AI answers per execution, check credits, manage workspace items (brands, topics, search terms, brand-name false-positive analysis, prompt research), and trigger search-term runs, including bulk runs that execute every prompt in a topic N times in parallel. Use this whenever the user mentions Rankscale, RS, brand visibility tracking, AI brand mentions, GEO/AEO analytics, or asks about how a brand they track appears in AI assistant responses. Trigger even if they don't name the API explicitly — phrases like "how is my brand doing this week", "show me citations for brand X", "what's my credit balance", "list my tracked brands", "add a search term", "run a search term", "run all prompts in this topic 20 times", "run every prompt-engine pair", or "do a snapshot run" all warrant this skill.
 ---
 
 # Rankscale REST API
@@ -37,6 +37,7 @@ What to do, every time:
 2. **For trend charts** — a **separate** `aggregation: "daily"` call; use only its bucket arrays, never its top-level values.
 3. **For a non-calendar window** — own brand: compute `Σ(rate[i] × executionsAnalyzed[i]) / Σ executionsAnalyzed[i]` over the daily buckets. Competitors, or any cut where brands must share one base: build from one-bucket term-week calls (quirks §36).
 4. **Never** quote `trends` as "change vs. previous period".
+5. **Always send `timeFrame` explicitly, even with ISO dates** — default to `"7d"`. It does not set the window, but it picks the trailing-average snapshot behind every value: the same June window gave visibility 50.0 with `7d`, 48.1 with `30d`, 46.1 with `3m` (quirks §27). Use the same `timeFrame` for every figure you compare.
 
 This trap shipped wrong per-engine and per-topic numbers in a real client report (one engine read 72.1 instead of 46.9). It hides well, because the overall figure can coincidentally match.
 
@@ -61,6 +62,10 @@ Save raw JSON responses to a file next to the user's work (typically `Rankscale/
 | `/sentiment` | 30d | ~9 MB |
 | `/sentiment` | 3m | ~17 MB |
 | `/search-terms-report` **`includeAnswerTexts: true`** | 3m | **~8.5 MB** (63 terms, 2,065 executions) |
+| `/shopping` | 1 calendar month | ~0.9 MB |
+| `/sources` | 1 calendar month | ~0.8 MB |
+| `/fanout` | 1 calendar month | ~0.2 MB |
+| `/executions` | 5 answers per page | ~90 KB (full answer texts) |
 
 **Size does not scale with window length** — `uncapped: true` matters far more. A single uncapped month came back *larger* than a capped three-month pull, so don't extrapolate a 1-month size from the 3m row.
 
@@ -113,6 +118,9 @@ Find the task, then read that recipe in full before acting.
 | Month-over-month comparison | §7 |
 | Run search terms now: one term, or every term in a topic N times | §8 |
 | Report a snapshot or topic per AI answer (shares with one common base) | §9 |
+| Shopping, ads, sources, query fanout, local/Maps results, ChatGPT follow-up forms | §10 |
+| Raw AI answers for an exact window (per execution) | §11 |
+| Brand-name false positives / false negatives; fix labels | §12 |
 
 ### 1. Identify the brand
 
@@ -124,30 +132,31 @@ Most reporting endpoints need a `brandId`. When the user names a brand ("show me
 
 ### 2. Pull metrics for a brand over a window
 
-The user almost always asks for a time window. **Always express it with `isoStartDate` + `isoEndDate` (paired ISO date strings) — never a `timeFrame` preset.** A preset and the ISO dates covering the same span return *different* aggregates and even different competitor sets; only the ISO form matches the dashboard (quirks §27). Convert the user's window to explicit dates first, remembering that `isoEndDate` is exclusive (quirks §1b). Pair the dates with `aggregation` (`hourly`, `daily`, `weekly`, or `monthly`) for the bucket size. **`aggregation` decides what the top-level numbers mean: they are the last bucket's (quirks §34).** So make two calls: one with a single bucket covering the window (calendar month → `"monthly"`) for the headline figures, and one `"daily"` call for the series. Both date keys are camelCase-strict — the API silently drops any other spelling into `warnings[]` (quirks §1). The presets (`24h`, `7d`, `30d`, `3m`, `1y`) still exist; use them only for a throwaway "is there any data" probe, never for numbers a user will see.
+The user almost always asks for a time window. **Always express it with `isoStartDate` + `isoEndDate` (paired ISO date strings) plus an explicit `"timeFrame": "7d"`.** The dates set the window. `timeFrame` no longer sets the window once dates are present, but it still picks the trailing-average snapshot behind every value (`7d` → 24-hour average, closest to the answers in the window; `30d` → 7-day; `3m` → 30-day), so leaving it out silently uses the default and sending a different one changes the numbers (quirks §27). When the reader will compare with the dashboard, use the dashboard's choice for that span instead: `30d` for 8–89 days, `3m` for 90+ days, and say so. Convert the user's window to explicit dates first, remembering that `isoEndDate` is exclusive (quirks §1b). Sending only one of the two dates returns `400 bad_request`. Pair the dates with `aggregation` (`hourly`, `daily`, `weekly`, or `monthly`) for the bucket size. **`aggregation` decides what the top-level numbers mean: they are the last bucket's (quirks §34).** So make two calls: one with a single bucket covering the window (calendar month → `"monthly"`) for the headline figures, and one `"daily"` call for the series. Both date keys are camelCase-strict — the API silently drops any other spelling into `warnings[]` (quirks §1). A `timeFrame` without ISO dates (a preset relative to today) is fine only for a throwaway "is there any data" probe, never for numbers a user will see.
 
 ```jsonc
 // Call A — headline figures for May 2026 (one bucket; isoEndDate is exclusive, quirks §1b)
 {
   "brandId": "<id>",
+  "timeFrame": "7d",
   "isoStartDate": "2026-05-01",
   "isoEndDate": "2026-05-30",
   "aggregation": "monthly",
   "includeNotFoundExecutions": true
 }
-// Call B — same window, daily series for charts only (ignore its top-level values)
-{ "brandId": "<id>", "isoStartDate": "2026-05-01", "isoEndDate": "2026-05-30", "aggregation": "daily", "includeNotFoundExecutions": true }
+// Call B — same window and timeFrame, daily series for charts only (ignore its top-level values)
+{ "brandId": "<id>", "timeFrame": "7d", "isoStartDate": "2026-05-01", "isoEndDate": "2026-05-30", "aggregation": "daily", "includeNotFoundExecutions": true }
 ```
 
 Check the returned span before trusting the request: `historicalData.monthly.timestamps` must hold exactly one timestamp (the 1st of the month); the daily call's first and last timestamps must be the 1st and last day of the month.
 
 Optional reporting filters (all accept a single string, an array for OR-within-field, or `"all"` for no filter; filters combine with AND across fields):
 - `selectedTopic` — topic ID, topic name, `_orphaned`, or array
-- `selectedTags` — tag, `__UNTAGGED__`, or array
+- `selectedTags` — tag, `__UNTAGGED__`, or array; `tagMatchMode: "all"` requires every tag on the same term, `tagFilterMode: "does_not_contain"` inverts the selection
 - `selectedEngine` — engine ID (preferred — see `references/endpoints.md` for the catalog) or friendly name
 - `selectedQuery` — exact search-term query string or array
 - `searchTermId` — **ignored on `/report`**: the API drops it into `warnings[]` and returns the whole workspace. To filter to one search term, use `selectedQuery` with the exact query string instead (quirks §1).
-- `periodOffset` — integer, shifts the preset window back N periods (0 = current, 1 = previous, …). Tied to `timeFrame` presets, so avoid it — use explicit ISO windows instead.
+- `periodOffset` — integer, shifts the preset window back N periods (0 = current, 1 = previous, …). Ignored when ISO dates are set, so avoid it — use explicit ISO windows instead.
 - `userTimezone` — IANA tz like `Europe/Berlin` for user-local day boundaries
 - `includeNotFoundExecutions` — boolean, controls whether the "brand not found in answer" executions count toward the metrics (see quirks.md)
 
@@ -188,11 +197,11 @@ Per entry: `avgSentiment` (**0–100 scale**, = `totalSentimentScore / sentiment
 
 ### 5. Credits
 
-`/v1/metrics/credits` returns balances + runway. Show `rankCredits`, `analysisCredits`, `promptResearchCredits`, and the estimated `runway.estimatedRunwayHours` (convert to days for readability). Mention `creditsInFlight` if non-zero (means runs are queued/in-progress).
+`GET /v1/metrics/credits?includeRunway=true` returns balances + runway; **without `includeRunway=true` you get the balances only.** Show `rankCredits`, `analysisCredits`, `promptResearchCredits`, and the estimated `runway.estimatedRunwayHours` (convert to days for readability). Mention `creditsInFlight` if non-zero (runs queued or in progress, including holds for scheduled runs).
 
 **Search-term runs draw on `rankCredits`, not `analysisCredits`** — about 0.25 per single-engine run (quirks §10). The balance is workspace-wide, so every brand's scheduled runs draw it down.
 
-The response may carry two runway views: `runway` (detailed simulation, bounded — check `simulationLimitedByBilling` / `simulationLimitedByHorizon` and say which limit capped the estimate) and `dashboardRunway` (the burn-rate view the app's dashboard shows). Quote one, not a blend of both. `runway.nextBilling` can be `null`, so guard before reading `._seconds`. Some workspaces return no runway block at all — only the five balance fields (observed 2026-09-22) — so guard for that too.
+The response may carry two runway views: `runway` (detailed simulation, bounded — check `simulationLimitedByBilling` / `simulationLimitedByHorizon` and say which limit capped the estimate) and `dashboardRunway` (the burn-rate view the app's dashboard shows). Quote one, not a blend of both. `runway.nextBilling` is now an ISO date string (it used to be `{_seconds, _nanoseconds}`) and can be `null`, so guard before formatting it.
 
 ### 6. Brand Rank (by Visibility) — custom metric
 
@@ -226,7 +235,7 @@ The most common reporting ask, and the one where traps compound. Run this checkl
 
 **Getting comparable windows:**
 0. **One call per month with `aggregation: "monthly"`, and assert exactly one bucket.** This applies to the unfiltered call and to every engine, topic, and query cut. Never take a month's visibility, detection, top-3, position, sentiment, or competitor rank from a `daily` or `weekly` call: those top-level values are the last day's or week's (quirks §34). Never use `trends` as the MoM delta (quirks §5); subtract the two one-bucket values yourself. Pull daily separately for charts.
-1. Use explicit `isoStartDate`/`isoEndDate` per month, not `timeFrame` + `periodOffset` — calendar months aren't 30 days.
+1. Use explicit `isoStartDate`/`isoEndDate` per month, not `timeFrame` + `periodOffset` — calendar months aren't 30 days. Send **the same explicit `timeFrame`** (normally `"7d"`) on both months; it picks the snapshot and changes the values (quirks §27).
 2. **Compensate the exclusive end date** (quirks §1b): for July pass `2026-07-01` → `2026-07-30`. On `/report` you can instead slice client-side; on `/citations` you cannot, so compensating is the only option.
 3. **Verify the returned span before comparing anything.** On `/report` read the sliced `timestamps[]`; on `/citations` read `firstSeenAt`/`lastSeenAt`. Drop any bucket outside the intended month.
 4. **Check the execution counts match.** Brands run on a schedule (often every *other* day, ~15 runs/month — not daily). Two months with equal run counts make raw totals directly comparable; unequal counts mean you must compare rates, not totals. Say which you did.
@@ -265,7 +274,7 @@ node <skill-folder>/scripts/bulk_run.js --brand "<name or id>" --topic "<name or
 
 Use this after a bulk run (§8), or whenever brands in a topic must be compared on one common base. Topic-level `/report` aggregates give each brand its own denominator (quirks §32), so compute from the per-term data instead:
 
-1. `POST /v1/metrics/search-terms-report` with `selectedTopic`, an ISO window that covers the runs (its end date is inclusive, endpoints.md), and `includeAnswerTexts: true`. Write it to a file: 36 terms × 20 runs came to about 1.8 MB. **Then check that every `answerTexts[].executedAt` and every `firstSeen`/`lastSeen` falls inside the window.** For windows that ended in the past, this endpoint has returned data from other dates (quirks §35). If the check fails, don't use the response.
+1. `POST /v1/metrics/search-terms-report` with `selectedTopic`, an ISO window that covers the runs (its end date is inclusive, endpoints.md), and `includeAnswerTexts: true`. Write it to a file: 36 terms × 20 runs came to about 1.8 MB. **Its per-term metrics are each term's latest stored snapshot, not the window** (documented since 2026-11, quirks §35); the window only filters `answerTexts`. That suits a snapshot you just ran, when called the same day with a window of one day or less (it then reads the 24-hour snapshot). **Check that every `answerTexts[].executedAt` and every `firstSeen`/`lastSeen` falls inside the window.** If the check fails — or for any window that ended in the past — build the per-answer counts from `POST /v1/metrics/executions` instead (§11): each record's `companies[]` carries the brands and their `rank` for that answer.
 2. Map each term to its prompt and engine (`query`, `aiSearchEngines[0]`); runs per term = `answerTexts.length`.
 3. Normalise and merge brand names across terms (quirks §24, §33), then classify non-agency entities (software, directories, marketplaces).
 4. Per brand and slice (overall, prompt, engine, tag), sum `appearances` and `appearances × avgRank`, then divide by the slice's total executions:
@@ -278,36 +287,75 @@ Use this after a bulk run (§8), or whenever brands in a topic must be compared 
 
 Report the base next to every share ("% of all 720 answers"). If the reader may open the dashboard, add that its topic view uses a different base.
 
+### 10. Insight reports — shopping, ads, sources, fanout, local results, follow-up forms
+
+Six POST endpoints return the dashboard's Brand Details insight views. All take `brandId`, the ISO window, an explicit `timeFrame`, and the usual filters; each has its own list caps that `uncapped: true` lifts. Full fields: `references/endpoints.md`, Insight reports.
+
+| Ask | Endpoint | Note |
+|---|---|---|
+| Which products/merchants AI shopping results show; buybox | `/v1/metrics/shopping` | Only ChatGPT, Google AI Mode, Bing Copilot GUI. ~0.9 MB/month — write to a file. |
+| Who advertises in AI answers; our share of voice | `/v1/metrics/ads` | Only ChatGPT and Google AI Mode GUI. |
+| Which domains feed the answers (Source Box) | `/v1/metrics/sources` | ~0.8 MB/month. Different view from `/citations`: per-term engine groups and an own-domain overview. |
+| What sub-queries engines search for (query fanout) | `/v1/metrics/fanout` | Comes with previous-window KPIs and deltas. |
+| Google local / Maps places in answers | `/v1/metrics/local-results` | Matches Brand Details → Local Results; includes previous-period values. |
+| ChatGPT follow-up forms (clarifying questions) | `/v1/metrics/follow-up-forms` | ChatGPT only. Tracking started 2026-10-09 22:02 UTC; earlier runs don't count. |
+
+For each: check `requestedDateRange` matches the ask, read `truncated` before calling a list complete, and say which engines the report covers. These endpoints page through terms server-side and took 20–30 s each in testing.
+
+### 11. Raw AI answers for an exact window
+
+`POST /v1/metrics/executions` returns the stored execution records — one per AI answer — for the term IDs you pass, newest first, with both ISO dates **inclusive**:
+
+```jsonc
+{ "searchTermIds": ["<id>", "<id>"], "isoStartDate": "2026-06-01", "isoEndDate": "2026-06-30", "limit": 100 }
+```
+
+Page with `cursor` = the previous `nextCursor` until `hasMore` is `false` (`totalEstimate` on the first page tells you how many to expect). Each record has the answer text (`response`), `engine`, `executedAt`, `citations[]`, and `companies[]` (each brand named, with `rank`, `isOwnBrand`, sentiment). It is the right source for any per-answer question over a past window, because `/search-terms-report` only returns the latest snapshot (quirks §35). Get the IDs from `GET /search-terms` first; one inaccessible ID fails the whole request. Pages are heavy (about 18 KB per answer), so write them to files.
+
+### 12. Brand-name analysis — false positives and false negatives
+
+`GET /v1/metrics/brands/{brandId}/analysis` checks stored answers against the brand's matching names and returns `results[]` (labelled as the brand but not matched by the current names — false positives) and `negatives[]` (look like the brand but not labelled — false negatives). It writes nothing; it took about 45 s over 2,065 executions. `POST …/analysis` with `{ownBrandNames: [...]}` tests a different name list without saving it.
+
+Fixing the findings is a chain of writes — confirm each with the user (Workspace writes, below): add or remove a matching name (`POST`/`DELETE …/analysis/brand-names`), relabel findings (`POST …/analysis/labels` with `mark_own_brand` or `unmark_own_brand`), then recalculate the affected terms (`POST …/analysis/recalculate` with the returned `affectedSearchTermIds`). Labels and recalculation rewrite the brand's history — tell the user that past metrics will change.
+
 ## Workspace writes — confirm before acting
 
-PATCH, DELETE, and the activate/deactivate/run actions modify the user's live Rankscale workspace. Before any write call, **state in plain language what will happen and to which item, then wait for explicit confirmation**. Example: *"I'll deactivate search term IZFBct… (\"best running shoes for flat feet\") on the Acme brand. This stops it from running until reactivated. Proceed?"*
+POST creates, PATCH, DELETE, the activate/deactivate/run actions, the brand-analysis writes (`brand-names`, `labels`, `recalculate`), and `POST /prompt-researches` (spends `promptResearchCredits`) modify the user's live Rankscale workspace. Before any write call, **state in plain language what will happen and to which item, then wait for explicit confirmation**. Example: *"I'll deactivate search term IZFBct… (\"best running shoes for flat feet\") on the Acme brand. This stops it from running until reactivated. Proceed?"*
 
 The `run` action costs `rankCredits`, not `analysisCredits` (quirks §10). Before triggering, show the user the `rankCredits` balance, the number of runs, and the estimated cost (about 0.25 per single-engine run). For more than one run, follow recipe §8 and start with the script's dry run. **Creating a search term with `status: "active"` schedules runs immediately** — treat it as the same class of action as `/activate` and confirm it the same way. The default is `inactive`, so plain provisioning is safe.
 
-Full request bodies for every create/update call are documented in `references/endpoints.md` — read it rather than probing. Five things to get right:
+Full request bodies for every create/update call are documented in `references/endpoints.md` — read it rather than probing. The write paths changed in the 2026-11 docs revision and those changes are **documented but not live-tested**; re-read the resource after each write. Things to get right:
 
-- **`brandRef`, not `brandId`, in search-term and topic bodies** — even though `GET /search-terms` filters by `brandId`. Both keys live in the same endpoint family (quirks §7).
+- **`brandRef`, not `brandId`, in search-term create and topic bodies** — even though `GET /search-terms` filters by `brandId` (quirks §7). A search-term **PATCH** must not contain `brandRef` or `competitors` at all: they can't change after creation (`400`).
+- **A search-term create makes one term per engine.** `aiSearchEngines: ["chatgpt_gui", "perplexity_gui"]` creates two terms; no engines means `["perplexity_sonar"]`. `{searchTerms: [...]}` creates up to 100 in one all-or-nothing call. State the expanded count when you confirm. `region` must be a lowercase two-letter country code (`us`, `gb`); `global` is invalid.
+- **A search-term PATCH takes exactly one engine** in `aiSearchEngines`. Use `PATCH /v1/metrics/search-terms` with `{updates: [...]}` for many terms at once.
 - **`POST /brands` requires `url` as well as `name`.** Both are min-length-1 strings.
-- **`brandInfo` doesn't round-trip.** Output is `{names[], productNames[]}`; input is `[{brands[], products[]}]`. Feeding the response shape back in silently does nothing (quirks §22).
-- **Never send empty-string placeholders.** `brandRef: ""` on a topic PATCH *detaches* it — and the docs' own example payload contains exactly that. Send only the keys you're changing (quirks §23).
-- **Check `data.success` on `/run`, not the envelope.** A `200` with `success: true` can wrap a failed execution; read `data.failureCount` and `results[].error` (quirks §21). A `502` from `/run` is different: the run is still going (recipe §8).
+- **`brandInfo` doesn't round-trip.** Output is `{names[], productNames[]}`; input is `[{brands[], products[]}]`. The brand PATCH now rejects the wrong shape with `422` (quirks §22). To add or remove a single matching name, use `…/analysis/brand-names` instead (§12).
+- **Deleting a brand needs `?confirm=<brandId>`** (the same ID again) and is a soft delete: the brand is hidden, its active terms are paused, its data is kept. Name the brand and say this when you confirm.
+- **Never send empty-string placeholders.** Send only the keys you're changing (quirks §23).
+- **Check `data.success` on `/run`, not the envelope.** A `200` with `success: true` can wrap a failed execution; read `data.failureCount` and `results[].error` (quirks §21). A `502` from `/run` is different: the run is still going (recipe §8). So is a `202`: the run was queued (quirks §31).
 
-After any write, re-read the affected resource and confirm the change landed — unrecognized fields are accepted, reported only in `warnings[]`, and return `200`.
+After any write, re-read the affected resource and confirm the change landed. Create bodies still accept unrecognized fields with a `200` and a `warnings[]` entry; the brand and search-term PATCH bodies now reject them with `422`.
 
-**On list calls, pass `limit=5000` when the count matters.** `/brands`, `/search-terms`, and `/topics` default to `limit=1000` with no pagination and no "more results" flag, so a large workspace truncates silently (quirks §20).
+**On list calls, pass `limit=5000` when the count matters** (for search terms, `uncapped=true` instead). `/brands`, `/search-terms`, and `/topics` default to `limit=1000` with no pagination and no "more results" flag, so a large workspace truncates silently (quirks §20).
 
 ## When the API returns an error
 
 The full documented error catalog is in `references/endpoints.md`. Most common:
-- `422 validation_error`: schema validation failed; check `error.details`.
-- `400 validation_error`: service-level validation, e.g. missing `name` or `term` on a create.
+- `422 validation_error`: schema validation failed — including an invalid `timeFrame` value, and unknown fields on a brand or search-term PATCH; check `error.details`.
+- `400 bad_request`: reporting parameters rejected — usually only one of `isoStartDate`/`isoEndDate`, or start after end.
+- `400 validation_error`: service-level validation, for example a missing `name` or `term` on a create.
+- `400 invalid_engine` / `invalid_region`: unknown engine ID (the message lists valid ones) or unsupported region.
+- `400 confirmation_required`: brand DELETE without `?confirm=<brandId>`.
 - `401 auth_failed`: API key missing or invalid.
-- `403 forbidden`: resource doesn't belong to your workspace.
+- `403 forbidden`: resource doesn't belong to your workspace, or the key holder lacks brand read/write access.
 - `404 not_found`: wrong path (remember `/v1/...` not `/api/v1/...`) or missing resource ID.
 - `429 rate_limited`: exceeded 200 req/min. Back off exponentially; read `X-RateLimit-Reset`.
 - `502` with an HTML body: on `/run`, the run is still going. Don't retry; confirm it through `executionsAmount` (recipe §8). On any other endpoint, it's a transient gateway failure: retry once (quirks §6).
 - `400 deprecated_engine`: tried to activate/run a search term whose engine is retired (see engine catalog in endpoints.md).
 - `400 limit_reached`: creating a brand would exceed your plan's brand cap.
+- `503 sentiment_in_progress` (`/sentiment` only): an identical request is still computing. Wait `error.details.retryAfterSeconds` (30), then send the same request again (quirks §19).
+- `202`, `409`, `503` on `/run`: the queued-run path — see endpoints.md, `/run`.
 
 Send `X-Request-Id` (any string you choose) when you want a correlation ID echoed back — useful when reporting an issue to Rankscale support.
 
@@ -317,6 +365,6 @@ Send `X-Request-Id` (any string you choose) when you want a correlation ID echoe
 - **Round metric numbers to 1 decimal** unless the user asks for raw values.
 - **Convert timestamps** to plain dates (YYYY-MM-DD) in user-facing output.
 - **Reference the saved JSON file** in your response (e.g., "Full data in [Rankscale/acme_report.json](Rankscale/acme_report.json)") so the user can ask follow-ups against it.
-- **Every period figure comes from a one-bucket call.** Before writing a visibility, detection, top-3, position, sentiment, or rank value for a period, confirm the response it came from had exactly one bucket (quirks §34). Say in the report's method note which `aggregation` you used.
+- **Every period figure comes from a one-bucket call.** Before writing a visibility, detection, top-3, position, sentiment, or rank value for a period, confirm the response it came from had exactly one bucket (quirks §34). Say in the report's method note which `aggregation` and which `timeFrame` you used.
 - **Do not report `brandNotFound` as a finding.** It reads `true` for almost every brand and means nothing on its own; cite `detectionRate` instead (quirks §2).
 - **State the caveat next to the number, not in a footnote.** Most of the traps in quirks.md change what a figure *means* rather than invalidating it — a reader who sees "+18%" without "the whole pool grew 12.5%" has been misled even though the number is right.

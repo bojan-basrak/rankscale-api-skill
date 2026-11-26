@@ -5,6 +5,9 @@ Read this before presenting metrics to the user. None of these are bugs — they
 > **⚠ READ FIRST — this trap has already put wrong numbers into a client report (quirk 34).**
 > On `POST /v1/metrics/report`, the window-level **rate** metrics — `ownBrandMetrics.visibilityScore`, `detectionRate`, `top3`, `avgPosition`, `sentiment`, and every `competitorMetrics[].visibilityScore` / `detectionRate` / `top3` — are **the value of the LAST bucket of the `aggregation` you requested, not of the whole window.** Ask for a month with `aggregation: "daily"` and "the month's visibility" is really the last day's. The same holds on every `selectedEngine` / `selectedTopic` / `selectedQuery` cut, and `trends` is just the last bucket minus the one before it.
 > **Rule:** for any number that describes a period, request **exactly one bucket that covers exactly that period** (`aggregation: "monthly"` with a calendar-month window) and read the top-level values. Make a **separate** daily call for trend charts. Before reporting, assert `historicalData.<aggregation>.timestamps.length === 1`.
+> Re-verified 2026-11-26, and the docs now say it too ("latest … for the selected aggregation").
+>
+> **Second trap, found 2026-11-26 (quirk 27): `timeFrame` still changes the numbers when you send ISO dates.** It picks the trailing-average snapshot behind every bucket. Send it explicitly on every reporting call.
 
 ## 1. Parameter names are camelCase-strict — but the API now tells you when you get it wrong
 
@@ -28,7 +31,9 @@ Still verify the window independently, because `warnings` only catches *unrecogn
 
 The full canonical body schema for `/report` is in `endpoints.md`.
 
-**Same failure mode, a recognized field: `searchTermId` is silently ignored on `/report`.** It is a real field name (the GET `/search-terms` family uses it), so it doesn't look like a typo — but on `/report` the API drops it, adds `"Ignored unrecognized field 'searchTermId'"` to `warnings[]`, and returns the **whole unfiltered workspace**. Verified 2026-08-26. A clean-looking `200` then answers a far broader question than you asked. To filter `/report` to a single search term, use `selectedQuery` with the exact query string instead.
+**Same failure mode, a recognized field: `searchTermId` is silently ignored on `/report`.** It is a real field name (the GET `/search-terms` family uses it), so it doesn't look like a typo — but on `/report` the API drops it, adds `"Ignored unrecognized field 'searchTermId'"` to `warnings[]`, and returns the **whole unfiltered workspace**. Verified 2026-08-26. A clean-looking `200` then answers a far broader question than you asked. To filter `/report` to a single search term, use `selectedQuery` with the exact query string instead. (Per the 2026-11 docs, only `/search-terms-report` accepts `searchTermId`; re-checked 2026-11-26, it raised no warning there.)
+
+**`warnings[]` now also flags bad values, not only unknown fields**, in two places: a `selectedTopic` on `/search-terms-report` that matches no topic ID or name (verified 2026-11-26), and an incomplete latest bucket on `/report` (documented).
 
 ## 1b. `isoEndDate` reaches one day too far (off-by-one)
 
@@ -89,7 +94,9 @@ The sign is the raw delta, not "improvement": for `avgPosition` a positive value
 
 ## 6. URL gotcha: `/v1/...`, not `/api/v1/...` — and not every HTML body is a path error
 
-The API sits at `https://rankscale.ai/v1/...` on the marketing domain. Using `https://rankscale.ai/api/v1/...` returns a Next.js HTML 404 page (Content-Type: text/html), which is confusing because it looks like a network error rather than a path error. `https://api.rankscale.ai/...` does not resolve.
+The API sits at `https://rankscale.ai/v1/...` on the marketing domain. Using `https://rankscale.ai/api/v1/...` returns a Next.js HTML 404 page (Content-Type: text/html), which is confusing because it looks like a network error rather than a path error. `https://api.rankscale.ai/...` does not resolve. An unknown path *under* `/v1/metrics/` returns a JSON `404 not_found` instead ("There is no resource at …").
+
+**One endpoint lives elsewhere:** run-status polling for queued `/run` calls (`GET …/search-term-runs/{runId}`) only works on `https://us-central1-rankscale-2e08e.cloudfunctions.net/metricsV1SearchTermRun/v1/metrics/…`. On `rankscale.ai` it returns that JSON 404 (verified 2026-11-26).
 
 **But don't diagnose every HTML body as a bad path.** A heavy request can come back as a transient **`502 Server Error`** with a generic HTML error page (observed 2026-07-29 on a `3m` `/sentiment` call; the identical request succeeded on immediate retry with a 17 MB JSON body). Distinguish them by status code, not by the fact that the body isn't JSON:
 - **404 + HTML** → wrong path. Fix the URL; retrying won't help.
@@ -104,20 +111,22 @@ Same value, different key, and it's not a clean per-resource split. The full con
 
 | Call | Key |
 |---|---|
-| All four reporting endpoints (`/report`, `/citations`, `/sentiment`, `/search-terms-report`) | `brandId` |
+| All reporting and insight endpoints (`/report`, `/citations`, `/sentiment`, `/search-terms-report`, `/shopping`, `/ads`, `/sources`, `/fanout`, `/local-results`, `/follow-up-forms`) | `brandId` |
+| `POST /v1/metrics/executions` | none — `searchTermIds[]` |
 | `GET /v1/metrics/search-terms?brandId=` | `brandId` |
-| **`POST` / `PATCH /v1/metrics/search-terms`** (body) | **`brandRef`** |
+| **`POST /v1/metrics/search-terms`** (body) | **`brandRef`** — and a search-term PATCH may not contain it at all (400) |
 | `GET /v1/metrics/topics?brandRef=` | `brandRef` |
 | `POST` / `PATCH /v1/metrics/topics` (body) | `brandRef` |
-| Brand paths `/v1/metrics/brands/{brandId}` | `brandId` |
+| Brand paths `/v1/metrics/brands/{brandId}` (incl. `/analysis`) | `brandId` |
+| `GET` / `POST /v1/metrics/prompt-researches` | `brandId` (optional) |
 
 So **the search-term endpoints use both**: you list with `brandId` but create and patch with `brandRef`. Listing a brand's terms and then creating one in the same script means switching keys mid-flow — the most likely place to get this wrong.
 
-Using the wrong key on a **GET** returns `{success:false, error:{code:"validation_error"}}`. On a **POST/PATCH body** it's worse: the unknown key is accepted, lands in `warnings[]`, and the required key is reported missing — so read `warnings` (quirk 1), not just the error.
+Using the wrong key on a **GET** returns `{success:false, error:{code:"validation_error"}}`. On a **POST body** it's worse: the unknown key is accepted, lands in `warnings[]`, and the required key is reported missing — so read `warnings` (quirk 1), not just the error. The brand and search-term **PATCH** bodies now reject unknown keys outright (`422`, per the 2026-11 docs; not live-tested).
 
 ## 8. Reporting endpoints are POST, not GET
 
-All four reporting endpoints (`/report`, `/citations`, `/sentiment`, `/search-terms-report`) use POST with a JSON body, not GET with query params. This is slightly unusual for read endpoints — easy to get wrong if you've used other analytics APIs.
+All reporting endpoints (`/report`, `/citations`, `/sentiment`, `/search-terms-report`, the six insight reports, and `/executions`) use POST with a JSON body, not GET with query params. This is slightly unusual for read endpoints — easy to get wrong if you've used other analytics APIs.
 
 ## 9. Credits include several separate balances
 
@@ -129,11 +138,13 @@ The `/credits` response separates **rankCredits**, **bonusRankCredits**, **analy
 
 **`analysisCredits` is not touched.** Verified 2026-09-22: about 740 runs left it at 200. Earlier revisions of this skill told you to show `analysisCredits` before a run; that is the wrong balance and makes a well-funded account look unable to afford the runs.
 
-Always confirm with the user and show the `rankCredits` balance and the estimated cost before triggering. The balance is workspace-wide, so other brands' scheduled runs draw it down too; a before/after delta can over-count a batch's cost when other brands ran in the same window. `runway.totalCostForNextExecution` in `/credits` may give a per-run estimate where present (unverified), but some workspaces return no `runway` block at all (observed 2026-09-22).
+Always confirm with the user and show the `rankCredits` balance and the estimated cost before triggering. The balance is workspace-wide, so other brands' scheduled runs draw it down too; a before/after delta can over-count a batch's cost when other brands ran in the same window. `runway.totalCostForNextExecution` in `/credits` may give a per-run estimate (unverified). The `runway` block only comes back with `GET /credits?includeRunway=true` (verified 2026-11-26) — that, not the workspace, explains the 2026-09-22 responses without it.
 
 ## 11. Deprecated engines block activation
 
-If a search term has a deprecated engine attached (see the engine catalog in `endpoints.md` for current deprecation status), `activate` and `run` calls fail with `400 deprecated_engine`. The fix is to update the search term to use the replacement engine (e.g. `google_gemini_30_flash` instead of the older Gemini 2.0/2.5).
+If a search term has a deprecated engine attached (see the engine catalog in `endpoints.md` for current deprecation status), `activate` and `run` calls fail with `400 deprecated_engine`. The fix is to update the search term to use the replacement engine (for example `google_gemini_30_flash` instead of the older Gemini 2.0/2.5). Some engines have no replacement: `xai_grok_gui` was retired 2026-09-30 without one. An ID the catalog doesn't know returns `400 invalid_engine`, and its message lists the valid IDs.
+
+**Superseded is not deprecated.** `openai_gpt-5` was superseded by `openai_gpt-5_6_terra` on 2026-09-23 for new selections, but existing terms keep running on it. When a user compares GPT results across that date, check which ID each term uses.
 
 ## 12. Rate limit is firm: 200 req/min per key
 
@@ -160,6 +171,10 @@ Three of these are load-bearing and easy to miss:
 **`ownBrandMetrics.citations` on `/report` is not "citations of the brand's own site".** Verified 2026-10-20: across a period it equalled exactly the sum of `brands[].occurrences` where `isOwnBrand` is true, over every URL in `/citations` (66 = 66). That counts citations Rankscale links to an answer that mentions the brand — on any domain — while the brand's own domain was cited 112 times in the same period. For an owned-citation rate, match URLs on the brand's domain yourself. A brand's share of brand-linked citations is its `brands[]` total divided by the `brands[]` total of all brands (the 50-brand cap applies, quirk 13c).
 
 `/citations` does not accept `userTimezone`; it lands in `warnings[]` (observed 2026-10-20).
+
+**`ownBrandMetrics.ownedCitations` is not the own-domain count either.** It appeared on `/report` by 2026-11 (top-level and as a bucket array), undocumented. For June 2026 on one brand it read 27, while `/citations` for the same window had 81 citations on the brand's own domains and 48 own-brand co-mentions on those URLs. Its meaning is unclear: don't report it until it reconciles with something.
+
+**`/citations` now also returns `freshness`** (undocumented, seen 2026-11-26): `{dataUpdatedThrough, generatedAt, source, isLastGood, refreshQueued}`. `dataUpdatedThrough` tells you how current the aggregated citation data is. Quote it when the window ends near today. Each URL object also gained `engineTimeCounts`.
 
 Three more URL-object fields (observed 2026-09-22):
 - **`searchTerms[]`** entries are `{id, urlOccurrences}`, and `urlOccurrences` summed over a URL's entries equals its `occurrences` exactly (checked across 1,266 URLs). Map each term ID to its prompt and engine and you get exact per-prompt and per-engine citation counts for every page.
@@ -189,9 +204,11 @@ Pass **`uncapped: true`** (body or query param) to bypass the URL cap; it flips 
 
 **Before telling the user a citation list is complete, read `citationsCapped`, `brandsCapped`, and `responseTrimmed`.** If any is `true`, say so and narrow the window or filter by topic/engine instead of presenting a truncated list as the whole picture. Uncapped payloads get big — a `3m` pull ran ~3.9 MB — so always `-o` to a file.
 
-## 14. Workspace-member API keys resolve to the owner
+## 14. Workspace-member API keys resolve to the owner — but keep the member's permissions
 
 If a workspace member generates an API key, all reads and writes operate on the **workspace owner's** data. This is fine in practice but worth knowing if multiple teammates have keys — you're all reading and writing the same dataset.
+
+Per the 2026-11 docs, each call is still checked against the **key holder's** own permissions: reading a brand needs brand read access, and writing to it (including `/run`) needs brand write access, exactly as in the UI. A member key without that access gets `403 forbidden`. `GET /brands` lists only the brands the key holder can read. So two keys from the same workspace can see different brand lists.
 
 ## 15. API keys are workspace-scoped — "Unauthorized access to brand" means wrong workspace
 
@@ -225,6 +242,8 @@ Two separate traps, both verified 2026-07-29 on one brand.
 
 **Payload size.** `/sentiment` returned **~9 MB for `30d`** and **~17 MB for `3m`** — two to three orders of magnitude heavier than `/report` (~40–50 KB). The driver: every keyword in `webGroundingKeywords` / `trainingDataKeywords` carries a full `executionIds[]` array *and* a parallel `timestamps[]` array of every execution that produced it. Always write it to a file with `-o` and extract only the fields you need; never read the payload inline. It is also the endpoint most likely to throw a transient 502 (quirk 6).
 
+**`503 sentiment_in_progress` is not a failure** (2026-11 docs). An identical request (same key, same body) that is still computing after about 45 s answers `503` with `error.details.retryAfterSeconds` (30). Wait that long and send the same request again; the stored result is served to identical requests for 5 minutes after it finishes. Don't retry at once, and don't change the body (a different body starts a new computation).
+
 **`positiveCount` / `neutralCount` / `negativeCount` are keyword-level, not execution-level.** They do not sum to `sentimentCount`. Observed: `positiveCount 1489 + neutralCount 318 + negativeCount 135 = 1942`, while `sentimentCount` and `executionCount` were both `835`. So:
 - **Never** compute "% of executions that were positive" as `positiveCount / (positiveCount + neutralCount + negativeCount)`. That's a share of *sentiment keywords*, not of executions — label it that way.
 - `avgSentiment` is exactly `totalSentimentScore / sentimentCount`, on a **0–100** scale (not −1…1). Verified: `71079 / 835 = 85.12`.
@@ -239,7 +258,7 @@ Two separate traps, both verified 2026-07-29 on one brand.
 
 So on a workspace with more than 1,000 search terms, `GET /search-terms?brandId=X` returns exactly 1,000 and looks complete. Any count, coverage audit, or "how many terms do we track" answer built on the default is wrong with no visible symptom.
 
-**Practical guidance:** pass `limit=5000` explicitly on list calls whenever the count matters. If a list comes back at exactly 1000 (or 5000), treat that as a truncation signal, not a coincidence — say so rather than reporting it as the total. Above 5,000 records the API cannot enumerate them in one call at all; fall back to filtered reporting endpoints or the dashboard.
+**Practical guidance:** pass `limit=5000` explicitly on list calls whenever the count matters. If a list comes back at exactly 1000 (or 5000), treat that as a truncation signal, not a coincidence — say so rather than reporting it as the total. **`GET /search-terms` now also takes `uncapped=true`** (2026-11 docs; accepted live 2026-11-26), which returns every operational term — use it for search terms. Brands and topics still stop at 5,000; above that, fall back to filtered reporting endpoints or the dashboard.
 
 ## 21. `POST /search-terms/{id}/run` — the envelope lies, and creates default to inactive
 
@@ -255,6 +274,8 @@ data: {success, duplicate, totalRequested, successCount, failureCount, skippedCo
 **Never report a run as successful off the envelope.** Check `data.success`, then `data.failureCount` / `data.skippedCount`, then surface `results[].error` verbatim when non-zero. `data.duplicate: true` means the run was recognized as a repeat — flag it rather than presenting it as a fresh execution. Also note `/run` wants a body (`--data '{}'`), not a bodyless POST. For why `/run` usually answers 502 while the run succeeds, and the per-term execution lock, see quirk 31.
 
 **Creating a search term does *not* start it.** `SearchTermCreateRequest.status` defaults to **`inactive`**, so `POST /search-terms` provisions without scheduling runs or burning credits. That makes create-then-review-then-activate the safe flow. Conversely, passing `status: "active"` at create time *does* schedule runs immediately — treat it as the same class of action as `/activate` and confirm it with the user. Creating an active term on a deprecated engine is blocked with `400 deprecated_engine`.
+
+**One create can produce several terms** (2026-11 docs, not live-tested). Each input expands into one term per engine in `aiSearchEngines`, and `{searchTerms: [...]}` takes up to 100 inputs (the expanded total must stay ≤100). An input with no engines gets `perplexity_sonar`, not nothing. So "add this prompt on ChatGPT and Perplexity" is one call that creates two terms — and an `active` batch schedules every one of them. Count the expanded terms when you confirm with the user.
 
 ## 22. `brandInfo` has a different shape on input than on output
 
@@ -272,21 +293,17 @@ You cannot round-trip a brand. `GET /brands` returns:
 
 …an **array** of objects with `brands` / `products`. Different container *and* different key names.
 
-So the read-modify-write pattern — fetch a brand, tweak one alias, PATCH the object back — fails: the `{names, productNames}` object goes in as unrecognized fields, lands in `warnings[]`, and the alias update silently does nothing while the call returns `200`. **Translate the shape explicitly**, and re-read the brand afterwards to confirm the aliases actually changed. Aliases drive detection (quirk 3), so a silently-dropped update quietly suppresses the brand's metrics.
+So the read-modify-write pattern — fetch a brand, tweak one alias, PATCH the object back — fails. Before the 2026-11 docs revision the `{names, productNames}` object was accepted, landed in `warnings[]`, and the alias update silently did nothing while the call returned `200`. **Per the 2026-11 docs, the brand PATCH now validates strictly**: a wrong shape or unknown field returns `422` and nothing is written (not live-tested). Either way, **translate the shape explicitly**, and re-read the brand afterwards to confirm the aliases actually changed. Aliases drive detection (quirk 3), so a dropped update quietly suppresses the brand's metrics.
 
-## 23. `brandRef: ""` on a topic PATCH detaches it — and the docs' example ships that value
+For adding or removing one matching name, the brand-analysis endpoints are simpler: `POST` / `DELETE /v1/metrics/brands/{brandId}/analysis/brand-names` with `{brandName}` edit `brandInfo[0].brands` in place (endpoints.md, Brand analysis).
 
-`PATCH /v1/metrics/topics/{topicId}` moves a topic between brands via `brandRef`. Per the docs: *"Providing an empty `brandRef` detaches the topic and clears the stored `myBrand` string."*
+## 23. Never send empty-string placeholders in a PATCH (`brandRef: ""` used to detach a topic)
 
-The trap: the API reference's own example payload for this endpoint is
+`PATCH /v1/metrics/topics/{topicId}` moves a topic between brands via `brandRef`. Until the 2026-11 docs revision, the docs said *"Providing an empty `brandRef` detaches the topic and clears the stored `myBrand` string,"* and the reference's own example payload was `{"name": "", "description": "", "keywords": "", "brandRef": ""}`. Copying it to rename a topic detached the topic: it stopped being a usable `selectedTopic` filter and dropped out of the brand's operational topics, so reporting cuts built on it silently returned nothing.
 
-```json
-{"name": "", "description": "", "keywords": "", "brandRef": ""}
-```
+**The 2026-11 docs say detaching is now forbidden, and the example payload is gone.** Not live-tested — an empty `brandRef` probably now returns an error rather than detaching, but don't rely on it.
 
-Copy that verbatim to rename a topic and you detach it from its brand. A detached topic stops being a usable `selectedTopic` filter and drops out of the brand's operational topics list, so reporting cuts built on it silently return nothing.
-
-**Send only the keys you intend to change.** To rename, PATCH `{"name": "New name"}` — omit `brandRef` entirely. Never pass an empty string as filler. This applies to the other PATCH bodies too: the docs' examples are field-complete templates with empty-string placeholders, not safe starting points.
+**The rule stands: send only the keys you intend to change.** To rename, PATCH `{"name": "New name"}` — omit `brandRef` entirely. An empty `name` or `description` would still overwrite the real value.
 
 ## 24. Competitor entities split and merge between windows — this manufactures phantom movers
 
@@ -355,19 +372,31 @@ Both previously-separate observations are the same effect. `citations` is *under
 - `visibilityScore` / `mentions` / `detectionRate` are window-stable — trust those series to the edge.
 - **Window-level aggregates and the `/citations` endpoint were not tested here.** For month-over-month work this matters less than it looks: if both months are pulled with identical window geometry, any systematic edge effect applies to both and largely cancels in the comparison. Keep the geometry identical and say that you did.
 
-## 27. `timeFrame` presets and ISO dates disagree — always pass ISO dates
+## 27. `timeFrame` picks a trailing-average snapshot — even when you send ISO dates
 
-Verified 2026-08-26 on one workspace: `timeFrame: "3m"` and the equivalent `isoStartDate` / `isoEndDate` pair resolved to the **same span** (identical weekly buckets, same 10 grouped competitors) yet returned **different aggregates and a different competitor set**.
+**Rewritten 2026-11-26.** This quirk used to say "presets and ISO dates disagree, so never send `timeFrame`". The 2026-11 docs explain why they disagree, and the old rule turns out to be incomplete.
 
-| | `3m` preset | ISO dates | Dashboard |
+**How it works (docs).** Every `/report` value is an average of *trailing-average snapshots*, and `timeFrame` chooses the snapshot, "one window down": `24h`/`7d` → 24-hour average, `30d` → 7-day, `3m`/`1y` → 30-day. ISO dates replace the preset **as the execution window only**; `timeFrame` keeps choosing the snapshot, and when you omit it the default `7d` applies. `showLastRunMetrics: true` bypasses the mapping ("Raw latest"). `/search-terms-report`, `/sentiment`, and `/citations` use `timeFrame` differently (endpoints.md, Shared reporting filters).
+
+**Verified 2026-11-26 on one brand, June 2026** (`isoStartDate 2026-06-01`, `isoEndDate 2026-06-29`, `aggregation: "monthly"`, one bucket, 1,026 executions in every call):
+
+| `timeFrame` sent | Snapshot | `visibilityScore` | `detectionRate` |
 |---|---|---|---|
-| Competitor entries | 28 | 22 | 22 |
-| Example competitor visibility | 46.3 | **62.7** | 62.7 |
-| Example competitor detection | 55.9 | **76.2** | 76.2 |
+| none (default `7d`) | 24-hour | 50.0 | 54.9 |
+| `30d` | 7-day | 48.1 | 52.8 |
+| `3m` | 30-day | 46.1 | 50.6 |
+| none, `showLastRunMetrics: true` | raw latest | 50.1 | 55.0 |
 
-Only the ISO form matched the dashboard UI — exactly, across visibility, detection, top-3, and sentiment on every competitor checked. Root cause unknown: the preset appears to resolve a different underlying execution set than its own reported span implies.
+Same window, same executions, three different answers. The daily series moves with it (execution-weighted daily means 50.03 and 48.08 for the first two rows), so every bucket is affected, not only the top level. The 24-hour snapshot is the closest to the raw per-answer values; the longer ones blend in runs from before the window starts.
 
-**Rule: convert every user-facing window to explicit `isoStartDate` + `isoEndDate` and never send a `timeFrame` preset for numbers a user will see.** Presets are acceptable only for a throwaway "is there any data at all" probe. Mind the exclusive end date (quirk 1b) when converting.
+**The old 2026-08-26 finding**, in this light: `timeFrame: "3m"` (30-day snapshot) and the matching ISO window without `timeFrame` (default, 24-hour snapshot) disagreed — 46.3 against 62.7 visibility for one competitor — and the ISO form matched the dashboard then. **The dashboard has changed since.** Per the docs (Rankscale's RS-1059 change), it now picks the snapshot from the length of a custom date range: up to 7 days → 24-hour, 8–89 days → 7-day, 90+ days → 30-day. So for a month-long custom range the dashboard now probably shows the `30d` row, not the default. Not yet cross-checked against the dashboard.
+
+**Rules:**
+1. **Always send ISO dates *and* an explicit `timeFrame`.** Never rely on the default; say in the method note which one you used.
+2. **For the user's own analysis (the usual case), send `"timeFrame": "7d"`** with the ISO window: the 24-hour snapshot stays closest to the answers inside the window, and it is what this skill's earlier reports used, so figures stay comparable.
+3. **When the reader will compare with the dashboard**, send the `timeFrame` the dashboard uses for that span: `7d` for up to 7 days, `30d` for 8–89 days, `3m` for 90+. Cross-check one figure in the dashboard first (quirk 30).
+4. Never mix snapshots between figures you compare (for example two months, or two engines).
+5. Presets without ISO dates remain fine for a throwaway "is there any data at all" probe. Mind the exclusive end date (quirk 1b) when converting.
 
 ## 28. `competitorMetrics[]` is truncated unless you filter by query
 
@@ -410,6 +439,8 @@ Evidence from the 2026-09-22 field test (36 single-engine terms):
 **Runs vary widely in length.** Most finish in 60–70 s, but some took 10+ minutes in testing. A term with no completion after a few minutes can be re-fired: a "skipped" reply means it is still running; otherwise the earlier run failed without an error, and the new call starts a fresh one.
 
 **Cost:** 0.25 `rankCredits` per single-engine run, and `creditsInFlight` in `/credits` reflects runs in progress (2026-09-10 test); see quirk 10.
+
+**A queued path exists now, off by default** (2026-11 docs, not live-tested). Where Rankscale has enabled queue routing for a workspace, `/run` on a term whose first engine is an API engine can answer **`202 {run_id, status}`** instead of blocking, and `X-Rankscale-Async: 1` asks for that explicitly. GUI terms stay on the blocking path unless GUI queueing is also on. A 202 is acceptance, not success: the run still executes, so never re-fire it; poll `search-term-runs/{run_id}` on the Cloud Functions host (quirk 6) or watch `executionsAmount` as before. An `Idempotency-Key` header makes retries safe on that path. `scripts/bulk_run.js` treats a 202 like a 502 — it keeps waiting and doesn't re-fire. The full status-code list is in endpoints.md.
 
 Full bulk-run procedure: `references/bulk-runs.md`. Ready-made tool: `scripts/bulk_run.js`.
 
@@ -469,11 +500,17 @@ A window that crosses a month boundary returns one `monthly` bucket per calendar
 
 **How to spot that you've been hit:** a "monthly" figure equals the last element of `historicalData.daily.visibilityScore`; per-engine or per-topic values swing by 10–40 points between months while the daily series looks steady; `trends` shows a huge jump. Re-pull with one bucket before reporting anything.
 
+**Re-verified 2026-11-26** on June 2026 for one brand: `daily` 59.9 (= last day), `weekly` 56.7 (= last week), `monthly` 50.0 (= weighted daily mean 50.03); on a `perplexity_gui` cut 60.2 against 47.8. The 2026-11 docs now describe `visibilityScore` as the "latest … for the selected aggregation" and `validMetricsCount` as the number of buckets. Also mind quirk 27: every one of these values also depends on `timeFrame`.
+
 **Earlier findings in this file that this changes:** quirks 4, 5 and 17 have been corrected. The API-vs-dashboard comparisons in quirks 27 and 30 were made before this was known; if they used a multi-bucket request, the API side was a last-bucket value. Recipes in SKILL.md (§2, §6, §7) now require one-bucket calls.
 
-## 35. `/search-terms-report` may ignore a window that ended in the past
+## 35. `/search-terms-report` metrics are each term's latest snapshot — the window only filters answer texts
 
-**Observed 2026-10-13; mechanism not yet confirmed.** Two calls for complete past months (`isoStartDate 2026-08-01` → `isoEndDate 2026-08-31`, and the same for September), without `includeAnswerTexts`, echoed the custom window correctly in `requestedDateRange`, but the per-term data did not come from it:
+**Mechanism confirmed by the 2026-11 docs and re-verified 2026-11-26.** The docs now state it: metrics *"always come from each term's latest stored snapshot — the endpoint does not re-aggregate the requested dates."* With ISO dates, the range length picks a `timeFrame` (≤1 day → `24h`, ≤7 → `7d`, ≤30 → `30d`, ≤90 → `3m`, more → `1y`), which picks the snapshot; custom dates and `periodOffset` only constrain `answerTexts`. That also explains the echoed `timeFrame` below. Re-test: a June 2026 window for one term returned `timeFrame: "30d"`, 17 answer texts dated 1–17 June, and competitors with `firstSeen`/`lastSeen` of 13–19 July (the term's last runs) — identical to a plain `timeFrame: "30d"` call.
+
+**So: use `/search-terms-report` for answer texts and for "latest state per term". For metrics over an exact past window, use `/report` (one bucket, quirk 34) or `/executions` (raw per-answer records).** The original observations follow.
+
+**Observed 2026-10-13.** Two calls for complete past months (`isoStartDate 2026-08-01` → `isoEndDate 2026-08-31`, and the same for September), without `includeAnswerTexts`, echoed the custom window correctly in `requestedDateRange`, but the per-term data did not come from it:
 - Not one of 6,375 (August) and only 46 of 2,920 (September) competitor entries had `firstSeen` and `lastSeen` inside the requested month; most carried `firstSeen` in April–May 2026 and `lastSeen` on 11 October 2026, after the window ended.
 - In the September response no term had more than 4 `appearances`, although every term had run about 15 times that month. The tracked brand's `ownBrand` entry showed `firstSeen` 6 October.
 - The echoed `timeFrame` differed between the two calls (`"3m"` and `"30d"`), which hints that a preset relative to today was resolved instead of the custom window.

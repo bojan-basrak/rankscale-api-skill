@@ -39,7 +39,10 @@ it'll follow the instructions there.
 - **Citations** — which third-party sources AI models cite for your tracked terms
 - **Sentiment** — positive / neutral / negative breakdowns
 - **Search-term reports** — per-query performance
-- **Workspace management** — list / create / edit brands, topics, and search terms (writes always ask for confirmation)
+- **Insight reports** — shopping (products, merchants, buybox), ads, sources, query fanout, local/Maps results, and ChatGPT follow-up forms
+- **Raw AI answers** — every stored answer for a set of search terms over an exact window, with the brands, positions, and citations in each
+- **Brand-name analysis** — false positives and false negatives in brand detection, and the fixes (writes ask first)
+- **Workspace management** — list / create / edit brands, topics, and search terms, including batch creates and patches, and prompt research (writes always ask for confirmation)
 - **Bulk runs** — run every search term in a topic N times, all in parallel, with a bundled script ([`scripts/bulk_run.js`](scripts/bulk_run.js)) that starts with a dry run showing the runs and the estimated credit cost
 - **Credits** — balance and runway estimate
 
@@ -55,7 +58,7 @@ produces — is here:
 - An agentic coding tool that can read a skill file and run shell commands (see the list above).
 - A shell with `curl` available (JSON parsing uses whatever's on hand — `node`, `jq`, or `python`).
 - Node.js 18 or later, only for the bulk-run script.
-- A Rankscale account with REST API access enabled (Agency Growth or Enterprise plan). If your API key starts with `rk_` you're set; otherwise ask the Rankscale team to enable REST API access.
+- A Rankscale account with REST API access enabled (Pro+, Growth, or Enterprise plan). If your API key starts with `rk_` you're set; otherwise ask the Rankscale team to enable REST API access.
 
 ## Install
 
@@ -99,8 +102,8 @@ setx RANKSCALE_API_KEY "rk_your_key_here"
 
 ## Limitations
 
-- **Paid plans only.** REST API access is available on Rankscale's Agency Growth and Enterprise plans. If you don't have an `rk_` key, the skill can't do anything — ask the Rankscale team to enable it.
-- **The API may change without notice.** Rankscale now publishes an official OpenAPI 3.1.0 reference for the Metrics API (help center → Metrics API, signed-in only); this skill is reconciled against it and filled in with hands-on probing where the spec is loose or silent. Last reconciled against the **2026-07-29** docs revision, with live field-testing passes on **2026-08-07** (corrected the `brandNotFound` flag and the API-key format, added several undocumented response fields), **2026-08-26** (found that `timeFrame` presets disagree with ISO windows, that unfiltered `competitorMetrics[]` is truncated, and documented the `groupMeta` field), and **2026-09-22** (corrected the `/run` behavior: it blocks until the run finishes, so bulk runs must fire concurrently; runs draw on `rankCredits`, not `analysisCredits`). Endpoints, field names, engine IDs, and behaviors do shift — if calls start failing or returning odd shapes, the skill likely needs updating. The quirks it documents (strict camelCase params, exclusive end dates, POST-not-GET reporting) are current-as-of-testing, not guaranteed-stable.
+- **Paid plans only.** REST API access is available on Rankscale's Pro+, Growth, and Enterprise plans. If you don't have an `rk_` key, the skill can't do anything — ask the Rankscale team to enable it.
+- **The API may change without notice.** Rankscale now publishes an official OpenAPI 3.1.0 reference for the Metrics API (help center → Metrics API, signed-in only); this skill is reconciled against it and filled in with hands-on probing where the spec is loose or silent. Last reconciled against the **2026-11-26** docs revision (six new insight reports, raw executions, brand analysis, prompt research, batch search-term writes, a queued `/run` path, new engines; read-only endpoints re-tested live that day, which also showed that `timeFrame` picks a trailing-average snapshot even alongside ISO dates), with earlier live field-testing passes on **2026-08-07** (corrected the `brandNotFound` flag and the API-key format, added several undocumented response fields), **2026-08-26** (found that `timeFrame` presets disagree with ISO windows, that unfiltered `competitorMetrics[]` is truncated, and documented the `groupMeta` field), and **2026-09-22** (corrected the `/run` behavior: it blocks until the run finishes, so bulk runs must fire concurrently; runs draw on `rankCredits`, not `analysisCredits`). Endpoints, field names, engine IDs, and behaviors do shift — if calls start failing or returning odd shapes, the skill likely needs updating. The quirks it documents (strict camelCase params, exclusive end dates, POST-not-GET reporting) are current-as-of-testing, not guaranteed-stable.
 - **No live validation here.** Nothing in this repo is tested against your account. Always sanity-check that returned time windows and numbers match what you asked for before trusting a report.
 - **Rate limits apply.** 200 requests/min per key; the skill caches and batches, but heavy ad-hoc use can hit the ceiling.
 
