@@ -1,5 +1,7 @@
 # Rankscale Metrics API — endpoint reference
 
+**Don't read this whole file.** Find the section you need with `grep -n "^##" endpoints.md` (or the Contents list below) and read only that section.
+
 Server: `https://rankscale.ai`. All endpoints sit under `/v1/metrics/`. Authentication: `Authorization: Bearer <RANKSCALE_API_KEY>`. POST and PATCH endpoints require `Content-Type: application/json`. All responses follow the `{success, data}` / `{success, error}` envelope.
 
 *Reconciled against the in-app OpenAPI 3.1.0 reference (help center → Metrics API → API Endpoint Reference) on 2026-11-26. Read-only endpoints were tested live that day, and the write endpoints the same day on a test brand. Brand create and DELETE, prompt-research create, and the queued `/run` path (off for the test workspace) remain untested and are marked so.*
@@ -139,7 +141,7 @@ data.searchTerms[]:
 
 **On this endpoint the end date is inclusive**: `isoEndDate: "2026-06-29"` resolved to `endDate: 2026-06-29T23:59:59.999Z` (observed 2026-09-22 and 2026-11-26), unlike `/report`'s exclusive end (quirks §1b).
 
-Per term, these numbers are exact and reproduce Rankscale's Visibility Index formula (quirks §32 and §33, SKILL.md §9) — for the snapshot they describe.
+Per term, these numbers are exact and reproduce Rankscale's Visibility Index formula (quirks §32 and §33, recipe §9) — for the snapshot they describe.
 
 ### POST `/v1/metrics/sentiment` — brand sentiment
 

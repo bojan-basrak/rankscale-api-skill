@@ -27,7 +27,7 @@ Verified in field tests: 20 terms × 10 runs (2026-09-10), 36 terms × 20 runs (
    - `--target N`: each term ends with N runs in total, and runs it already has count. This is right for a snapshot, and a rerun resumes where it stopped.
    - `--add N`: each term gets N more runs than it has now. A rerun adds N again.
 5. **Check credits:** `GET /v1/metrics/credits` → `rankCredits`. The balance is workspace-wide, so other brands' scheduled runs draw it down too.
-6. **Confirm with the user** (SKILL.md, "Workspace writes"). For example: *"I'll run the 36 search terms in topic 'Acme prospects' until each has 20 runs: 720 runs, about 180 rankCredits of your 12,160. They run in parallel, so it should take roughly 30–40 minutes. The terms stay inactive. Proceed?"*
+6. **Confirm with the user** (SKILL.md, "Workspace writes"; details in `recipes/writes.md`). For example: *"I'll run the 36 search terms in topic 'Acme prospects' until each has 20 runs: 720 runs, about 180 rankCredits of your 12,160. They run in parallel, so it should take roughly 30–40 minutes. The terms stay inactive. Proceed?"*
 
 The script's dry run prints steps 2–5 for you.
 

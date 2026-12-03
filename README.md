@@ -93,9 +93,11 @@ setx RANKSCALE_API_KEY "rk_your_key_here"
 
 | File | Purpose |
 |---|---|
-| [`SKILL.md`](SKILL.md) | The skill itself — setup, calling patterns, and workflow recipes |
-| [`references/endpoints.md`](references/endpoints.md) | Full endpoint inventory, request shapes, engine catalog, error codes |
-| [`references/quirks.md`](references/quirks.md) | API behaviors that affect how numbers should be interpreted |
+| [`SKILL.md`](SKILL.md) | The skill itself — setup, the rules for every call, and an index of workflow recipes. Kept short so it loads fast; it tells the agent which reference file to open for each task |
+| [`references/recipes/`](references/recipes/) | Step-by-step workflow recipes, one file per task group: reporting and Brand Rank, citations and sentiment, runs, per-answer reports, insight reports, workspace writes |
+| [`references/quirks-index.md`](references/quirks-index.md) | One-line rule per quirk — read before reporting numbers |
+| [`references/quirks.md`](references/quirks.md) | API behaviors that affect how numbers should be interpreted, with the evidence (read section by section) |
+| [`references/endpoints.md`](references/endpoints.md) | Full endpoint inventory, request shapes, engine catalog, error codes (read section by section) |
 | [`references/bulk-runs.md`](references/bulk-runs.md) | How to run every search term N times: `/run` behavior, pre-flight checks, monitoring, reporting |
 | [`scripts/bulk_run.js`](scripts/bulk_run.js) | Bulk-run tool: fires all terms in parallel, tracks completions, stops at the goal (dry run by default) |
 | [`INSTALL.md`](INSTALL.md) | Setup guide |

@@ -1,6 +1,6 @@
 # Rankscale API quirks
 
-Read this before presenting metrics to the user. None of these are bugs — they're behaviors that affect how the numbers should be interpreted or how to call the API correctly.
+**Don't read this whole file.** Start with `quirks-index.md` (one line per section), then open only the sections you need — find one with `grep -n "^## 34\." quirks.md` and read to the next `## ` heading. None of these are bugs — they're behaviors that affect how the numbers should be interpreted or how to call the API correctly.
 
 > **⚠ READ FIRST — this trap has already put wrong numbers into a client report (quirk 34).**
 > On `POST /v1/metrics/report`, the window-level **rate** metrics — `ownBrandMetrics.visibilityScore`, `detectionRate`, `top3`, `avgPosition`, `sentiment`, and every `competitorMetrics[].visibilityScore` / `detectionRate` / `top3` — are **the value of the LAST bucket of the `aggregation` you requested, not of the whole window.** Ask for a month with `aggregation: "daily"` and "the month's visibility" is really the last day's. The same holds on every `selectedEngine` / `selectedTopic` / `selectedQuery` cut, and `trends` is just the last bucket minus the one before it.
@@ -88,7 +88,7 @@ Counts reconcile exactly with the bucket arrays; rates reconcile exactly with th
 
 **Corrected 2026-10-13.** An earlier revision said `trends` compares the window with the preceding window of the same length. It does not: `trends.<metric>` = `historicalData.<agg>.<metric>[last] − [last − 1]`. Verified for September 2026 on one brand: with `aggregation: "daily"`, `trends.visibilityScore` was `19.8` = `58.3` (30 Sep) − `38.5` (29 Sep, a 2-execution bucket), and `trends.executionsAnalyzed` was `177` = `179 − 2`. With `weekly` it was `−0.3`; with `monthly` (one bucket) every trend was `0`.
 
-So `trends` is a bucket-to-bucket change that swings wildly on thin buckets. **Never report it as a period-over-period change.** For month-over-month, pull each month as its own one-bucket call and subtract (SKILL.md §7).
+So `trends` is a bucket-to-bucket change that swings wildly on thin buckets. **Never report it as a period-over-period change.** For month-over-month, pull each month as its own one-bucket call and subtract (recipe §7).
 
 The sign is the raw delta, not "improvement": for `avgPosition` a positive value means a worse (numerically higher) position.
 
@@ -224,13 +224,13 @@ An API key only reaches brands in the workspace that issued it. If `/report` (or
 
 ## 16. `competitorTimeSeriesData` excludes the own brand
 
-The per-competitor series in `data.competitorTimeSeriesData` lists competitors only — the tracked brand is **not** in it. Its daily values live in `data.ownBrandMetrics.historicalData.<agg>`. To compute a daily Brand Rank you must merge the two (timestamps align — verify first/last). This competitor set is also smaller (~25–35) than the full detected pool in `competitorMetrics` (dozens), so daily ranks for low-visibility brands are lower bounds. It also only backfills the trailing ~2 weeks (quirk 16b). See the Brand Rank recipe (SKILL.md §6).
+The per-competitor series in `data.competitorTimeSeriesData` lists competitors only — the tracked brand is **not** in it. Its daily values live in `data.ownBrandMetrics.historicalData.<agg>`. To compute a daily Brand Rank you must merge the two (timestamps align — verify first/last). This competitor set is also smaller (~25–35) than the full detected pool in `competitorMetrics` (dozens), so daily ranks for low-visibility brands are lower bounds. It also only backfills the trailing ~2 weeks (quirk 16b). See the Brand Rank recipe (recipe §6).
 
 ## 16b. `competitorTimeSeriesData` only backfills the trailing ~2 weeks
 
 In `POST /v1/metrics/report`, `data.competitorTimeSeriesData` (both `daily` and `weekly` aggregation) only carries competitor values for roughly the trailing ~2 weeks of the requested window. Earlier buckets are `0` for **every** competitor, even when the competitors were demonstrably present in that period — re-querying an earlier block alone as its own window returns real (non-zero) `competitorMetrics` aggregates for the same dates where the full-window series showed 0 (verified 2026-07-15). The own-brand series (`ownBrandMetrics.historicalData`) is complete for the full window, and `competitorMetrics[]` from a call that returns **one bucket** for the period (quirk 34) gives valid competitor values for the full period.
 
-**Practical guidance:** when plotting competitor time series, null-out (don't zero) competitor values older than ~2 weeks and caption the truncation. Daily Brand Ranks (SKILL.md §6) computed from those older buckets are spurious — the entire competitor pool reads 0, so the own brand appears rank 1. For anything beyond the trailing ~2 weeks, use one-bucket `competitorMetrics[]` per period (quirk 34).
+**Practical guidance:** when plotting competitor time series, null-out (don't zero) competitor values older than ~2 weeks and caption the truncation. Daily Brand Ranks (recipe §6) computed from those older buckets are spurious — the entire competitor pool reads 0, so the own brand appears rank 1. For anything beyond the trailing ~2 weeks, use one-bucket `competitorMetrics[]` per period (quirk 34).
 
 ## 17. The "aggregate vs. daily" disagreement was the last-bucket effect
 
@@ -414,7 +414,7 @@ Unfiltered, `/report` returned only 22 competitor entries; the identical call fi
 
 To get the complete competitor set, run one `/report` per search term (each with its own `selectedQuery`) and union the `competitorMetrics[]` results, normalising names first (quirk 24). Verified 2026-08-26: doing this across 7 search terms surfaced 440 entities and 668 aliases covering ~92% of roster appearances, versus the couple-dozen the unfiltered call showed.
 
-**Consequence for Brand Rank (SKILL.md §6):** a pool size taken from one unfiltered call understates the true pool, so it is a lower bound. Call the rank "of the summarised set" unless you unioned per-query results.
+**Consequence for Brand Rank (recipe §6):** a pool size taken from one unfiltered call understates the true pool, so it is a lower bound. Call the rank "of the summarised set" unless you unioned per-query results.
 
 **Filtered calls are capped too, at about 100 entries.** Observed 2026-09-22 on a 36-term snapshot: `selectedTopic` and per-prompt `selectedQuery` calls returned 99 to 101 entries (100 competitors plus the tracked brand) whenever the roster was larger, while `/search-terms-report` listed up to 88 brands for a single prompt-engine pair. For complete rosters on large prompt sets, build them from `/search-terms-report` (quirk 33) rather than from `competitorMetrics[]`.
 
@@ -465,7 +465,7 @@ Full bulk-run procedure: `references/bulk-runs.md`. Ready-made tool: `scripts/bu
 **Per term, the numbers are exact.** For every brand in every term of `/search-terms-report`, `visibilityScore` equals `round1(100 × (appearances / runs) / (1 + 0.1 × (avgRank - 1)))`, with no deviation above 0.1 across all brand-term entries. `detectionRate` equals `appearances / runs × 100`. **Caveat (2026-10-20):** on `/report` term-week calls the same formula was only approximate when a brand's position varied between runs — median gap 0.13, 90th percentile 1.2 points, across 6,060 entries with two or more appearances. The reported score matches an average of per-answer scores instead (quirk 36), so aggregate `visibilityScore` as an execution-weighted mean rather than through the formula.
 
 **Practical guidance:**
-- For snapshot or topic-wide comparisons, recompute from `/search-terms-report` (SKILL.md §9). Per brand, sum `appearances` and `appearances × avgRank` over the terms in scope, divide by the total executions of those terms, then apply the formula. Every brand then shares one base.
+- For snapshot or topic-wide comparisons, recompute from `/search-terms-report` (recipe §9). Per brand, sum `appearances` and `appearances × avgRank` over the terms in scope, divide by the total executions of those terms, then apply the formula. Every brand then shares one base.
 - State the base next to the numbers ("% of all 720 answers").
 - If a client may compare with the dashboard's topic view, say in the report that its topic totals use a different base, and that per-term figures match.
 - Cross-check one topic in the dashboard before relying on this finding for anything beyond a snapshot (see quirk 30).
@@ -516,7 +516,7 @@ A window that crosses a month boundary returns one `monthly` bucket per calendar
 
 **Re-verified 2026-11-26** on June 2026 for one brand: `daily` 59.9 (= last day), `weekly` 56.7 (= last week), `monthly` 50.0 (= weighted daily mean 50.03); on a `perplexity_gui` cut 60.2 against 47.8. The 2026-11 docs now describe `visibilityScore` as the "latest … for the selected aggregation" and `validMetricsCount` as the number of buckets. Also mind quirk 27: every one of these values also depends on `timeFrame`.
 
-**Earlier findings in this file that this changes:** quirks 4, 5 and 17 have been corrected. The API-vs-dashboard comparisons in quirks 27 and 30 were made before this was known; if they used a multi-bucket request, the API side was a last-bucket value. Recipes in SKILL.md (§2, §6, §7) now require one-bucket calls.
+**Earlier findings in this file that this changes:** quirks 4, 5 and 17 have been corrected. The API-vs-dashboard comparisons in quirks 27 and 30 were made before this was known; if they used a multi-bucket request, the API side was a last-bucket value. Recipes §2, §6 and §7 (`recipes/reporting.md`) now require one-bucket calls.
 
 ## 35. `/search-terms-report` metrics are each term's latest snapshot — the window only filters answer texts
 

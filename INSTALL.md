@@ -76,10 +76,8 @@ project (e.g. `docs/rankscale/`), then add to your existing `AGENTS.md`:
 
 ```markdown
 ## Rankscale API
-When working with the Rankscale brand-visibility API, follow `docs/rankscale/SKILL.md`
-and consult `docs/rankscale/references/endpoints.md`,
-`docs/rankscale/references/quirks.md`, and (before running search terms in bulk)
-`docs/rankscale/references/bulk-runs.md` as needed.
+When working with the Rankscale brand-visibility API, follow `docs/rankscale/SKILL.md`; it says which files under
+`docs/rankscale/references/` to open for each task.
 ```
 
 **Option B — dedicated:** if the project has no `AGENTS.md` yet, copy `SKILL.md`
@@ -98,9 +96,7 @@ alwaysApply: false
 ---
 
 @docs/rankscale/SKILL.md
-@docs/rankscale/references/endpoints.md
-@docs/rankscale/references/quirks.md
-@docs/rankscale/references/bulk-runs.md
+@docs/rankscale/references/quirks-index.md
 ```
 
 ### Windsurf
@@ -115,9 +111,7 @@ Aider has no auto-discovery convention but reads whatever you point it at:
 ```bash
 aider \
   --read rankscale-api-skill/SKILL.md \
-  --read rankscale-api-skill/references/endpoints.md \
-  --read rankscale-api-skill/references/quirks.md \
-  --read rankscale-api-skill/references/bulk-runs.md \
+  --read rankscale-api-skill/references/quirks-index.md \
   <your-other-files>
 ```
 
@@ -133,12 +127,12 @@ No filesystem, so paste instead of install:
    *"Use the following instructions when I ask about Rankscale or AI
    brand-visibility tracking."*
 3. When the conversation needs deeper endpoint detail or hits a quirk, paste the
-   relevant section of `references/endpoints.md`, `references/quirks.md`, or
-   `references/bulk-runs.md`.
+   relevant file from `references/recipes/`, or the relevant section of
+   `references/endpoints.md`, `references/quirks.md`, or `references/bulk-runs.md`.
 
 Where the platform supports file attachments — Claude.ai Projects, ChatGPT
-custom GPTs with knowledge files, Gemini Gems — attach `SKILL.md` and all three
-`references/*.md` files so they persist across the conversation.
+custom GPTs with knowledge files, Gemini Gems — attach `SKILL.md` and the
+`references/` files (including `references/recipes/`) so they persist across the conversation.
 
 Note that a web assistant can't run `curl`, so it can only tell you *what* to
 call, not call it. For actual data pulls you need one of the tools above.
